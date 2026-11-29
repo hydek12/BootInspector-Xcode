@@ -156,6 +156,31 @@ extension ClassicInstallerMedia {
         return isHFSPlusHeader(try handle.read(upToCount: 126) ?? Data())
     }
 
+    static func prepareOpticalInput(_ entry: MacInstallerCatalog.Entry, root: URL, in directory: URL) throws
+        -> (image: URL, volumeName: String?) {
+        guard entry.media.count == 1, let source = entry.media.first else {
+            throw MacHybridImage.Failure("Choose one installer with a single Macintosh disk image.")
+        }
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let target = directory.appendingPathComponent(source.lastPathComponent)
+        let image = try prepareImage(source, to: target)
+        if let fork = try? Data(contentsOf: URL(fileURLWithPath: source.path + "/..namedfork/rsrc"), options: .mappedIfSafe),
+           !fork.isEmpty, let map = try? ndifMap(fork), map.count >= 68, map[4] > 0, map[4] <= 63 {
+            return (image, String(data: map[5..<(5 + Int(map[4]))], encoding: .macOSRoman))
+        }
+        return (image, nil)
+    }
+
+    static func hasHFSPlusVolume(_ image: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: image)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 1024)
+        let extended = isHFSPlusHeader(try handle.read(upToCount: 126) ?? Data())
+        if extended { try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: image.path) }
+        return extended
+    }
+
     static func isHFSPlusHeader(_ signature: Data) -> Bool {
         ["H+", "HX"].contains {
             signature.prefix(2).elementsEqual($0.utf8) ||
@@ -165,7 +190,7 @@ extension ClassicInstallerMedia {
     }
 
     static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL,
-                        opticalDonor: URL? = nil, mountedInstaller: URL? = nil) throws -> URL {
+                        opticalDonor: URL? = nil, mountedInstaller: URL? = nil, preparedInstaller: URL? = nil) throws -> URL {
         let fm = FileManager.default
         let single = entries.count == 1 ? entries.first : nil
         if opticalDonor != nil, single?.media.count != 1 {
@@ -180,6 +205,15 @@ extension ClassicInstallerMedia {
         let staging = destination.appendingPathComponent(".anthology-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
+        if let opticalDonor, let single, let preparedInstaller {
+            let filename = "\(title) - Bootable Optical.iso"
+            try MacInstallerOpticalImage.build(donor: opticalDonor, installer: preparedInstaller,
+                                               release: single.release, language: single.language,
+                                               destination: staging.appendingPathComponent(filename),
+                                               mountedInstaller: mountedInstaller)
+            try fm.moveItem(at: staging, to: output)
+            return output.appendingPathComponent(filename)
+        }
         var warnings: [String] = []
         var manifest = "Release\tLanguage\tMedia folder\n"
         for entry in entries {

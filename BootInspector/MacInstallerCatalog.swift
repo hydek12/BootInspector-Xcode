@@ -82,7 +82,6 @@ struct MacInstallerCatalogView: View {
     @State private var selection: Set<URL> = []
     @State private var error: String?
     @State private var exporting = false
-    @State private var needsMountedInstaller = false
     @State private var exportStatus: String?
 
     private var releases: [String] {
@@ -114,21 +113,23 @@ struct MacInstallerCatalogView: View {
                     }
                 }
             }
+            .disabled(exporting)
             if let error { Text(error).foregroundStyle(.red) }
             if let exportStatus { Text(exportStatus).foregroundStyle(.secondary) }
-            if needsMountedInstaller {
-                Button("Build from Mounted Installer…") { export(optical: true, useMountedInstaller: true) }
-                    .disabled(exporting || selection.count != 1)
-            }
             HStack {
-                Button("Select All") { selection = Set(catalog.entries.map(\.id)) }
-                Button("Clear Selection") { selection.removeAll() }
+                Menu("Selection") {
+                    Button("Select All") { selection = Set(catalog.entries.map(\.id)) }
+                    Button("Clear Selection") { selection.removeAll() }
+                        .disabled(selection.isEmpty)
+                }
                 Spacer()
-                Button("Prepare Selected Media…") { export() }.disabled(selection.isEmpty)
-                Button("Build Bootable Optical Copy…") { export(optical: true) }
-                    .disabled(MacInstallerOpticalImage.stagingTool == nil || selection.count != 1
-                              || catalog.entries.first { selection.contains($0.id) }?.media.count != 1)
-                    .help("Requires the classic HFS staging helper and a single-volume installer")
+                Menu("Export…") {
+                    Button("Prepare Installer Media") { export() }
+                    Button("Build Bootable Optical Image") { export(optical: true) }
+                        .disabled(MacInstallerOpticalImage.stagingTool == nil || selection.count != 1
+                                  || catalog.entries.first { selection.contains($0.id) }?.media.count != 1)
+                }
+                .disabled(selection.isEmpty)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .disabled(exporting)
@@ -136,14 +137,13 @@ struct MacInstallerCatalogView: View {
         .onChange(of: selection) {
             error = nil
             exportStatus = nil
-            needsMountedInstaller = false
         }
         .interactiveDismissDisabled(exporting)
         .padding()
         .frame(minWidth: 640, minHeight: 400)
     }
 
-    private func export(optical: Bool = false, useMountedInstaller: Bool = false) {
+    private func export(optical: Bool = false) {
         guard !exporting else { return }
         let selected = catalog.entries.filter { selection.contains($0.id) }
         let root = catalog.root
@@ -151,30 +151,64 @@ struct MacInstallerCatalogView: View {
         error = nil
         exportStatus = nil
         Task {
-            defer { exporting = false }
-            do {
-                if optical, !useMountedInstaller, let entry = selected.first {
-                    exportStatus = "Checking the selected installer…"
-                    let needsMounted = try await Task.detached {
-                        try ClassicInstallerMedia.needsMountedInstaller(entry, root: root)
-                    }.value
-                    if needsMounted { throw MacInstallerOpticalImage.Failure.mountedInstallerRequired }
+            var scratch: URL?
+            var mount: MacInstallerMount?
+            defer {
+                var canRemoveScratch = true
+                if let mount {
+                    do { try mount.eject() }
+                    catch {
+                        canRemoveScratch = false
+                        let message = "Couldn’t eject the temporary installer volume. Eject it in Finder."
+                        self.error = self.error.map { "\($0) \(message)" } ?? message
+                    }
                 }
-
-                let mounted: URL?
-                if useMountedInstaller {
-                    exportStatus = "Choose the mounted installer folder."
-                    let picker = NSOpenPanel()
-                    picker.canChooseFiles = false
-                    picker.canChooseDirectories = true
-                    picker.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
-                    picker.title = "Choose Mounted Installer Folder"
-                    picker.prompt = "Use Software Installers"
-                    picker.message = "Choose the Software Installers folder on the mounted, read-only image for this selection."
-                    guard let folder = await choose(picker) else { exportStatus = "Export canceled."; return }
-                    mounted = folder
+                if canRemoveScratch, let scratch { try? FileManager.default.removeItem(at: scratch) }
+                exporting = false
+            }
+            do {
+                let prepared: URL?
+                var mountedInstaller: URL?
+                if optical, let entry = selected.first {
+                    exportStatus = "Preparing the selected installer…"
+                    let work = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("BootInspector-installer-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+                    scratch = work
+                    let input = try await Task.detached {
+                        try ClassicInstallerMedia.prepareOpticalInput(entry, root: root, in: work)
+                    }.value
+                    prepared = input.image
+                    if try await Task.detached(operation: {
+                        try ClassicInstallerMedia.hasHFSPlusVolume(input.image)
+                    }).value {
+                        exportStatus = "Mounting the HFS+ installer read-only…"
+                        let currentMount = try await MacInstallerMount.open(input.image, expectedName: input.volumeName)
+                        mount = currentMount
+                        let folder = currentMount.installerFolder
+                        do {
+                            _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+                            mountedInstaller = folder
+                        } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile || failure.code == .fileNoSuchFile {
+                            throw MacHybridImage.Failure("The mounted installer does not contain a Software Installers folder.")
+                        } catch {
+                            exportStatus = "Grant access to the mounted installer folder."
+                            let picker = NSOpenPanel()
+                            picker.canChooseFiles = false
+                            picker.canChooseDirectories = true
+                            picker.directoryURL = currentMount.volume
+                            picker.title = "Allow Access to Installer Files"
+                            picker.prompt = "Use Software Installers"
+                            picker.message = "BootInspector mounted this installer read-only. Select its Software Installers folder to continue."
+                            guard let selectedFolder = await choose(picker) else { exportStatus = "Export canceled."; return }
+                            guard selectedFolder.standardizedFileURL.path == folder.standardizedFileURL.path else {
+                                throw MacInstallerOpticalImage.Failure.wrongMountedFolder
+                            }
+                            mountedInstaller = selectedFolder
+                        }
+                    }
                 } else {
-                    mounted = nil
+                    prepared = nil
                 }
 
                 let donor: URL?
@@ -202,6 +236,7 @@ struct MacInstallerCatalogView: View {
                 guard let destination = await choose(panel) else { exportStatus = "Export canceled."; return }
 
                 exportStatus = optical ? "Building the optical image…" : "Preparing installer media…"
+                let mounted = mountedInstaller
                 let output = try await Task.detached {
                     let sourceScope = root.startAccessingSecurityScopedResource()
                     let targetScope = destination.startAccessingSecurityScopedResource()
@@ -209,7 +244,8 @@ struct MacInstallerCatalogView: View {
                         if sourceScope { root.stopAccessingSecurityScopedResource() }
                         if targetScope { destination.stopAccessingSecurityScopedResource() }
                     }
-                    return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor, mountedInstaller: mounted)
+                    return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor,
+                                                             mountedInstaller: mounted, preparedInstaller: prepared)
                 }.value
                 exportStatus = "Exported \(output.lastPathComponent)."
                 NSWorkspace.shared.activateFileViewerSelecting([output])
@@ -218,10 +254,7 @@ struct MacInstallerCatalogView: View {
                 let subject = selected.count == 1 ? selected.first.map { "\($0.release) · \($0.language)" } : nil
                 let message = error.localizedDescription
                 self.error = subject.map { "Couldn’t export \($0). \(message)" } ?? message
-                if let opticalFailure = error as? MacInstallerOpticalImage.Failure,
-                   case .mountedInstallerRequired = opticalFailure {
-                    needsMountedInstaller = true
-                }
+
             }
         }
     }
