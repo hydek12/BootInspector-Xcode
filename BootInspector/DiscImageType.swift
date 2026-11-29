@@ -39,6 +39,7 @@ nonisolated enum DiscImageType: Equatable, Sendable {
         if apm || (matches("ER", at: 0) && [512, 2048].contains(Int(bytes.readUInt16BE(at: 2) ?? 0))) {
             return .mac
         }
+        if Self.hasStandaloneHFSHeader(bytes, fileSize: try file.seekToEnd()) { return .mac }
         let cookedISO = matches("CD001", at: 16 * 2048 + 1)
         let rawISO = [(2352, 16), (2352, 24), (2448, 16), (2448, 24), (2336, 8)]
             .contains { matches("CD001", at: 16 * $0.0 + $0.1 + 1) }
@@ -57,8 +58,28 @@ nonisolated enum DiscImageType: Equatable, Sendable {
         if matches("#EXTM3U", at: 0) { return .playStation("m3u") }
         if descriptors.contains(suffix) || rawExtensions.contains(suffix) && suffix != "img" ||
             ["chd", "ecm"].contains(suffix) { return .playStation(suffix) }
-        if matches("BD", at: 1024) || matches("H+", at: 1024) || matches("HX", at: 1024) ||
-            ["toast", "cdr", "dmg"].contains(suffix) { return .mac }
+        if ["toast", "cdr", "dmg"].contains(suffix) { return .mac }
         return .unknown
+    }
+
+    static func hasStandaloneHFSHeader(_ bytes: Data, fileSize: UInt64) -> Bool {
+        let offset = 1024
+        guard fileSize >= 1536, bytes.count >= 1536 else { return false }
+        switch bytes.readUInt16BE(at: offset) {
+        case 0x4244:
+            let blocks = UInt64(bytes.readUInt16BE(at: offset + 18) ?? 0)
+            let blockSize = UInt64(bytes.readUInt32BE(at: offset + 20) ?? 0)
+            let allocationStart = UInt64(bytes.readUInt16BE(at: offset + 28) ?? 0) * 512
+            return blocks > 0 && blockSize >= 512 && blockSize.isMultiple(of: 512) &&
+                allocationStart >= 1536 && allocationStart <= fileSize &&
+                blocks <= (fileSize - allocationStart) / blockSize
+        case 0x482B, 0x4858:
+            let blockSize = UInt64(bytes.readUInt32BE(at: offset + 40) ?? 0)
+            let blocks = UInt64(bytes.readUInt32BE(at: offset + 44) ?? 0)
+            return blockSize >= 512 && blockSize.nonzeroBitCount == 1 && blocks > 0 &&
+                blocks <= fileSize / blockSize
+        default:
+            return false
+        }
     }
 }
