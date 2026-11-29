@@ -587,6 +587,14 @@ struct ContentView: View {
         }
     }
 
+    private var anthologyDiscNumber: Character? {
+        guard let report, report.hasISO9660, report.hasUDF, !report.hasApplePartitionMap else { return nil }
+        let volumeID = report.isoVolumeID.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        guard volumeID.range(of: #"^MAC_OS_ANTHOLOGY__99_DISK_[1-4]$"#,
+                             options: .regularExpression) != nil else { return nil }
+        return volumeID.last
+    }
+
     private func mountAnthologyImage() {
         guard let source = currentURL,
               let mounter = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskImageMounter") else {
@@ -610,7 +618,14 @@ struct ContentView: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        let volumes = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        if let disc = anthologyDiscNumber {
+            let name = "Mac OS Anthology '99 Disk \(disc)"
+            let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) ?? []
+            panel.directoryURL = mounted.first { $0.lastPathComponent == name } ?? volumes
+        } else {
+            panel.directoryURL = volumes
+        }
         panel.prompt = "Browse Installers"
         panel.message = "Choose the mounted anthology disc or its Releases folder. If it is missing, use Mount Disc Image first."
         guard panel.runModal() == .OK, let volume = panel.url else { return }
@@ -832,7 +847,9 @@ struct ContentView: View {
                 guard !Task.isCancelled else { return }
                 inspecting = false
                 switch result {
-                case .success(let image): report = image
+                case .success(let image):
+                    report = image
+                    if anthologyDiscNumber != nil { mountAnthologyImage() }
                 case .failure(let error): errorMessage = error.localizedDescription
                 }
             }
