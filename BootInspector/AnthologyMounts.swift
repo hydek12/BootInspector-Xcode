@@ -27,11 +27,14 @@ final class AnthologyMounts {
 
     func volume(for source: URL, disc: Character) -> URL? {
         let name = "Mac OS Anthology '99 Disk \(disc)"
-        return owned[source] ?? mountedVolumes().first { $0.lastPathComponent == name }
+        let mounted = mountedVolumes()
+        if let volume = owned[source], mounted.contains(volume) { return volume }
+        owned.removeValue(forKey: source)
+        return mounted.first { $0.lastPathComponent == name }
     }
 
     func mount(_ source: URL, disc: Character, reportError: @escaping @MainActor (String) -> Void) {
-        if requestedSource == source || owned[source] != nil { return }
+        if requestedSource == source || (owned[source] != nil && volume(for: source, disc: disc) != nil) { return }
         guard let mounter = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskImageMounter") else {
             reportError("DiskImageMounter is unavailable. Open the image in Finder to mount the disc.")
             return

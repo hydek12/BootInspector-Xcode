@@ -312,6 +312,7 @@ struct ContentView: View {
     @State private var toolError: String?
     @State private var hybridOutput: URL?
     @State private var installerCatalog: MacInstallerCatalog?
+    @State private var anthologyNeedsFolderAccess = false
     @State private var convertedFolder: URL?
     @State private var isTargeted = false
 
@@ -469,10 +470,16 @@ struct ContentView: View {
                     HStack {
                         Button("Build Bootable Hybrid Copy…") { buildHybridCopy() }
                             .disabled(toolBusy)
-                        Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
-                            .disabled(toolBusy)
-                        Button("Mount Disc Image") { mountAnthologyImage() }
-                            .disabled(toolBusy)
+                        if anthologyDiscNumber != nil {
+                            Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
+                                .disabled(toolBusy)
+                            Button("Mount Disc Image") { mountAnthologyImage() }
+                                .disabled(toolBusy)
+                            if anthologyNeedsFolderAccess {
+                                Button("Grant Installer Folder Access…") { browseAnthologyInstallers(grantAccess: true) }
+                                    .disabled(toolBusy)
+                            }
+                        }
                         if let hybridOutput {
                             Button("Show Hybrid Copy in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([hybridOutput])
@@ -604,32 +611,67 @@ struct ContentView: View {
         }
     }
 
-    private func browseAnthologyInstallers() {
-        guard let source = currentURL else { return }
-        let mounted = anthologyDiscNumber.flatMap { AnthologyMounts.shared.volume(for: source, disc: $0) }
+    private func browseAnthologyInstallers(grantAccess: Bool = false) {
+        guard let source = currentURL, let disc = anthologyDiscNumber else { return }
         toolBusy = true
         toolError = nil
         Task {
             defer { toolBusy = false }
-            if let mounted, let catalog = try? await scanAnthology(mounted).get(),
-               currentURL == source, !consoleMode {
-                installerCatalog = catalog
+            let mounts = AnthologyMounts.shared
+            if mounts.volume(for: source, disc: disc) == nil, !mounts.isMounting {
+                mountAnthologyImage()
+            }
+            await mounts.finishPendingMount()
+            guard currentURL == source, !consoleMode else { return }
+            guard let mounted = mounts.volume(for: source, disc: disc) else {
+                if toolError == nil { toolError = "The anthology volume is unavailable. Use Mount Disc Image to retry." }
                 return
             }
-            guard currentURL == source, !consoleMode else { return }
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.directoryURL = mounted?.appendingPathComponent("Releases", isDirectory: true)
-                ?? URL(fileURLWithPath: "/Volumes", isDirectory: true)
-            panel.prompt = "Browse Installers"
-            panel.message = "Choose the anthology Releases folder. If the disc is missing, use Mount Disc Image first."
-            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            let releases = mounted.appendingPathComponent("Releases", isDirectory: true)
+            let bookmarkKey = "anthology-releases-bookmark:" + source.standardizedFileURL.path
+            let folder: URL
+            if grantAccess {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.directoryURL = mounted
+                panel.prompt = "Grant Access"
+                panel.message = "Select the Releases folder on the mounted anthology disc."
+                guard panel.runModal() == .OK, let selection = panel.url else { return }
+                guard selection.path == releases.path else {
+                    toolError = "Select the Releases folder on this anthology volume."
+                    return
+                }
+                folder = selection
+            } else if let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) {
+                var stale = false
+                let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                                        relativeTo: nil, bookmarkDataIsStale: &stale)
+                if let resolved, resolved.path == releases.path {
+                    folder = resolved
+                } else {
+                    folder = releases
+                }
+            } else {
+                folder = releases
+            }
             let result = await scanAnthology(folder)
             guard currentURL == source, !consoleMode else { return }
             switch result {
-            case .success(let catalog): installerCatalog = catalog
-            case .failure(let error): toolError = error.localizedDescription
+            case .success(let catalog):
+                if grantAccess {
+                    let scope = folder.startAccessingSecurityScopedResource()
+                    defer { if scope { folder.stopAccessingSecurityScopedResource() } }
+                    if let bookmark = try? folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                                               includingResourceValuesForKeys: nil, relativeTo: nil) {
+                        UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+                    }
+                }
+                anthologyNeedsFolderAccess = false
+                installerCatalog = catalog
+            case .failure(let error):
+                anthologyNeedsFolderAccess = !grantAccess
+                toolError = error.localizedDescription
             }
         }
     }
@@ -739,6 +781,7 @@ struct ContentView: View {
 
     private func open(url: URL, from entry: PlayStationTools.ScanEntry? = nil) {
         AnthologyMounts.shared.select(url)
+        anthologyNeedsFolderAccess = false
         inspection?.cancel()
         if entry == nil {
             scanTask?.cancel()
@@ -800,6 +843,7 @@ struct ContentView: View {
 
     private func analyze(url: URL, detectConsole: Bool = true) {
         AnthologyMounts.shared.select(url)
+        anthologyNeedsFolderAccess = false
         inspection?.cancel()
         errorMessage = nil
         toolError = nil
