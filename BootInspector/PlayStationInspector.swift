@@ -14,6 +14,16 @@ nonisolated struct PlayStationTrack: Identifiable, Sendable {
     var start: Int?
     var frames: Int?
 
+    var completeSectors = true
+    var chdFrames: Range<Int>?
+
+    var storedByteCount: Int? {
+        guard completeSectors, let sectorBytes else { return nil }
+        if let chdFrames { return chdFrames.count * sectorBytes }
+        guard byteOffset != nil || index01 != nil, let frames else { return nil }
+        return (frames + storedPregap) * sectorBytes
+    }
+
     var storedPregap: Int { max(0, (index01 ?? 0) - (index00 ?? index01 ?? 0)) }
 }
 
@@ -31,9 +41,11 @@ nonisolated struct PlayStationReport: Sendable {
     var config: String?
     var regions: [String: String] = [:]
     var warnings: [String] = []
-    var hasSBI = false
+    var sbi: PlayStationSBI = .missing
+    var embeddedSubchannel = false
     var hasSUB = false
     var members: [URL] = []
+    var chdStorage: PlayStationInspector.CHDStorage?
 
     var canUseCHDTool: Bool {
         ["CHD", "TOC", "NRG", "GDI"].contains(format) && !bootValid && saturn == nil
@@ -72,14 +84,36 @@ nonisolated enum PlayStationInspector {
         "MODE2/2336": 2336, "MODE2/2352": 2352, "MODE2/2448": 2448, "MODE1/2448": 2448, "CDI/2336": 2336, "CDI/2352": 2352
     ]
 
+    struct CHDStorage: Sendable {
+        let library: URL
+        let logicalBytes: UInt64
+        let hunkBytes: Int
+
+        func open(_ image: URL) throws -> PlayStationCHD {
+            try PlayStationCHD(image, libraryURL: library, logicalBytes: logicalBytes, hunkBytes: hunkBytes)
+        }
+    }
+
+    struct Companions {
+        var sbi: URL?
+        var sub: URL?
+
+        static func key(for file: URL) -> String {
+            file.deletingLastPathComponent().standardizedFileURL.path + "/" +
+                file.deletingPathExtension().lastPathComponent.lowercased()
+        }
+    }
+
     static func inspect(_ url: URL, chdLibrary: URL? = Bundle.main.privateFrameworksURL?
-        .appendingPathComponent("libchdr.dylib")) throws -> PlayStationReport {
+        .appendingPathComponent("libchdr.dylib"), companions: Companions? = nil,
+                        detectedFormat: String? = nil) throws -> PlayStationReport {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let kind = url.pathExtension.lowercased()
+        let kind = detectedFormat ?? url.pathExtension.lowercased()
         var report = PlayStationReport(file: url, format: kind.uppercased())
-        report.hasSBI = companion(url, extension: "sbi") != nil
-        report.hasSUB = companion(url, extension: "sub") != nil
+        let sidecars = companions ?? Companions(sbi: companion(url, extension: "sbi"), sub: companion(url, extension: "sub"))
+        report.sbi = PlayStationSBI.inspect(sidecars.sbi)
+        report.hasSUB = sidecars.sub != nil
         switch kind {
         case "chd":
             try inspectCHD(url, library: chdLibrary, report: &report)
@@ -234,6 +268,25 @@ nonisolated enum PlayStationInspector {
         }
         guard !report.tracks.isEmpty else { throw InspectionError("The CloneCD descriptor contains no supported track records.") }
         report.tracks.sort { $0.id < $1.id }
+    }
+
+    static func preferredCue(for file: URL) -> URL? {
+        guard file.pathExtension.lowercased() == "bin" else { return nil }
+        let parent = file.deletingLastPathComponent()
+        guard let siblings = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil,
+                                                                          options: .skipsHiddenFiles) else { return nil }
+        let basename = file.deletingPathExtension().lastPathComponent
+        let candidates = siblings.filter { $0.pathExtension.lowercased() == "cue" }
+        func referencesBIN(_ candidate: URL) -> Bool {
+            var report = PlayStationReport(file: candidate, format: "CUE")
+            guard (try? readCue(candidate, report: &report)) != nil else { return false }
+            return report.tracks.contains { $0.file.standardizedFileURL == file.standardizedFileURL }
+        }
+        if let namesake = candidates.first(where: {
+            $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(basename) == .orderedSame
+        }), referencesBIN(namesake) { return namesake }
+        let matches = candidates.filter(referencesBIN)
+        return matches.count == 1 ? matches.first : nil
     }
 
     private static func readCue(_ url: URL, report: inout PlayStationReport) throws {
@@ -483,6 +536,7 @@ nonisolated enum PlayStationInspector {
         var start = 0
         var storedFrame = 0
         var dataStarts: [Int: Int] = [:]
+        var hashRanges: [Int: Range<Int>] = [:]
         while offset != 0 {
             guard length >= 16, offset <= length - 16, visited.count < 256, visited.insert(offset).inserted else {
                 throw InspectionError("Invalid CHD metadata chain.")
@@ -503,6 +557,7 @@ nonisolated enum PlayStationInspector {
                 guard let number = fields["TRACK"].flatMap(Int.init), (1...99).contains(number),
                       let type = fields["TYPE"], let frames = fields["FRAMES"].flatMap(Int.init), (1...1_000_000).contains(frames),
                       !report.tracks.contains(where: { $0.id == number }) else { throw InspectionError("Invalid CHD track record.") }
+                if ["RW", "RW_RAW"].contains(fields["SUBTYPE"] ?? "") { report.embeddedSubchannel = true }
                 let gap = fields["PREGAP"].flatMap(Int.init) ?? 0
                 let postgap = fields["POSTGAP"].flatMap(Int.init) ?? 0
                 guard (0...frames).contains(gap), (0...1_000_000).contains(postgap) else { throw InspectionError("Invalid CHD gap length.") }
@@ -511,6 +566,10 @@ nonisolated enum PlayStationInspector {
                 report.tracks.append(PlayStationTrack(id: number, type: mode, file: url, sectorBytes: sectorSizes[mode],
                     pregap: gap, start: start + gap, frames: frames - (stored ? gap : 0)))
                 dataStarts[number] = storedFrame + (stored ? gap : 0)
+                // A mixed-mode stored pregap needs a separate extraction layout.
+                if !stored || gap == 0 || fields["PGTYPE"] == "V" + type {
+                    hashRanges[number] = storedFrame..<(storedFrame + frames)
+                }
                 storedFrame += (frames + 3) / 4 * 4
                 start += frames + (stored ? 0 : gap) + postgap
             }
@@ -529,8 +588,15 @@ nonisolated enum PlayStationInspector {
             guard bigEndian(header, 60, 4) == UInt64(PlayStationCHD.frameSize) else {
                 throw InspectionError("This CHD does not use standard CD frames.")
             }
-            let reader = try PlayStationCHD(url, libraryURL: library, logicalBytes: bigEndian(header, 32, 8),
-                                            hunkBytes: Int(bigEndian(header, 56, 4)))
+            let storage = CHDStorage(library: library, logicalBytes: bigEndian(header, 32, 8),
+                                     hunkBytes: Int(bigEndian(header, 56, 4)))
+            let reader = try storage.open(url)
+            let units = storage.logicalBytes / UInt64(PlayStationCHD.frameSize)
+            guard UInt64(storedFrame) <= units else { throw InspectionError("CHD track storage is truncated.") }
+            report.chdStorage = storage
+            for index in report.tracks.indices where report.tracks[index].sectorBytes != nil {
+                report.tracks[index].chdFrames = hashRanges[report.tracks[index].id]
+            }
             for track in report.tracks where track.type.hasPrefix("MODE") && track.sectorBytes != nil {
                 guard let first = dataStarts[track.id], let frames = track.frames else { continue }
                 let readSector = { (block: Int) throws -> Data in
@@ -632,6 +698,25 @@ nonisolated enum PlayStationInspector {
             let detail = String(decoding: try log.read(upToCount: 1024) ?? Data(), as: UTF8.self)
             throw InspectionError("\(tool.lastPathComponent) failed. \(detail)")
         }
+    }
+
+    static func trackHashes(_ report: PlayStationReport) throws -> [Int: String] {
+        let scope = report.file.startAccessingSecurityScopedResource()
+        defer { if scope { report.file.stopAccessingSecurityScopedResource() } }
+        var hashes: [Int: String] = [:]
+        if let storage = report.chdStorage {
+            let reader = try storage.open(report.file)
+            for track in report.tracks {
+                guard let range = track.chdFrames, let bytes = track.sectorBytes else { continue }
+                hashes[track.id] = try reader.sha1(firstFrame: range.lowerBound, frames: range.count,
+                                                 sectorBytes: bytes, audio: track.type == "AUDIO")
+            }
+        } else {
+            for track in report.tracks where track.storedByteCount != nil {
+                hashes[track.id] = try sha1(track)
+            }
+        }
+        return hashes
     }
 
     static func sha1(_ track: PlayStationTrack) throws -> String {
