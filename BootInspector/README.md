@@ -97,4 +97,6 @@ This writer targets the tested single-primary-volume ISO 9660 bridge with one ph
 
 The local acceptance fixture is the unchanged Mac OS Anthology Disk 1 (1999) image. Verify the original and output with independent ISO 9660 and UDF readers, compare the file inventories and contents, and cold-boot the output in UTM's Quadra 800 profile. Keep the original and donor local.
 
+See the [Anthology startup chooser](../docs/anthology-startup-menu.md) for the local recipe and the verified version and language choices.
+
 For the opt-in Xcode fixture check, set `TEST_RUNNER_BOOTINSPECTOR_HYBRID_SOURCE`, `TEST_RUNNER_BOOTINSPECTOR_HYBRID_DONOR`, and `TEST_RUNNER_BOOTINSPECTOR_HYBRID_EXPECTED_SHA256` before running the unit tests. Use temporary paths readable by the test runner. With the anthology SHA-256 `9fb87983adad19bf0b31a259cb0dde086949b506a488ff5595f439fe1bcce182` and Mac OS 8.1 donor SHA-256 `968944b2ac0053faac529f8a6e8c72312a4f6bdbeb5187c6309ce71c60a9eb64`, the verified output SHA-256 is `2ba4b31debaa3b2cf6b198fc10bcf17ebb7495ec0180e0c44003b754f608d357`. The host can read both data namespaces. The Quadra boot check verifies the HFS startup volume. It does not establish that classic Finder exposes the ISO/UDF namespace alongside the HFS volume.
