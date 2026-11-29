@@ -75,3 +75,16 @@ BootInspector uses the MIT license. Bundled disc tools keep their own licenses. 
 ## Project information
 
 [Agent and release rules](../AGENTS.md) · [MIT license](LICENSE)
+
+### Verify LibCrypt with a local reference disc
+
+Use a known clean disc dump with a verified serial and a trusted, matching SBI beside it. Set the variables below to run the opt-in check against the official DuckStation GameDB. Use `unprotected` for a negative control. The check performs the same image and catalog inspection as the app, and checks the protected result with and without the sidecar. The reference dump and SBI stay local. If macOS limits access to Downloads or removable media, run the test against a temporary copy of the disc and its companions.
+
+```sh
+TEST_RUNNER_BOOTINSPECTOR_LIBCRYPT_DISC=/path/to/disc.cue \
+TEST_RUNNER_BOOTINSPECTOR_LIBCRYPT_GAMEDB=/path/to/gamedb.yaml \
+TEST_RUNNER_BOOTINSPECTOR_LIBCRYPT_SERIAL=SCES-02835 \
+TEST_RUNNER_BOOTINSPECTOR_LIBCRYPT_EXPECTED=protected \
+xcodebuild -project BootInspector.xcodeproj -scheme BootInspector \
+  -destination 'platform=macOS' -only-testing:BootInspectorTests/LibCryptDiscTests test
+```
