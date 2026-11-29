@@ -92,7 +92,7 @@ struct MacInstallerCatalogView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Anthology Installers").font(.headline)
-            Text("Select the languages to prepare for your boot chooser.")
+            Text("Prepare installer media, or build a bootable optical copy using a compatible Mac CD as a donor.")
                 .foregroundStyle(.secondary)
             List {
                 ForEach(releases, id: \.self) { release in
@@ -117,7 +117,11 @@ struct MacInstallerCatalogView: View {
                 Button("Select All") { selection = Set(catalog.entries.map(\.id)) }
                 Button("Clear Selection") { selection.removeAll() }
                 Spacer()
-                Button("Prepare Selected Media…", action: export).disabled(selection.isEmpty)
+                Button("Prepare Selected Media…") { export() }.disabled(selection.isEmpty)
+                Button("Build Bootable Optical Copy…") { export(optical: true) }
+                    .disabled(MacInstallerOpticalImage.stagingTool == nil || selection.count != 1
+                              || catalog.entries.first { selection.contains($0.id) }?.media.count != 1)
+                    .help("Requires the classic HFS staging helper and a single-volume installer")
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .disabled(exporting)
@@ -127,8 +131,18 @@ struct MacInstallerCatalogView: View {
         .frame(minWidth: 640, minHeight: 400)
     }
 
-    private func export() {
+    private func export(optical: Bool = false) {
         let selected = catalog.entries.filter { selection.contains($0.id) }
+        let donor: URL?
+        if optical {
+            let picker = NSOpenPanel()
+            picker.prompt = "Choose Donor"
+            picker.message = "Choose a classic HFS optical image that already boots in your target Mac emulator."
+            guard picker.runModal() == .OK, let url = picker.url else { return }
+            donor = url
+        } else {
+            donor = nil
+        }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -146,7 +160,7 @@ struct MacInstallerCatalogView: View {
                     if sourceScope { root.stopAccessingSecurityScopedResource() }
                     if targetScope { destination.stopAccessingSecurityScopedResource() }
                 }
-                return try ClassicInstallerMedia.prepare(selected, in: destination)
+                return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor)
             }.result
             switch result {
             case .success(let output): NSWorkspace.shared.activateFileViewerSelecting([output])

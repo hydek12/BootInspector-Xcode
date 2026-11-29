@@ -25,4 +25,20 @@ struct ClassicInstallerMediaTests {
             try ClassicInstallerMedia.rawFloppy(image)
         }
     }
+
+    @Test func preparedInstallerUsesReleaseAndLanguageInFilename() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("US-US English", isDirectory: true)
+        try FileManager.default.createDirectory(at: input, withIntermediateDirectories: false)
+        let source = input.appendingPathComponent("006-0299.img")
+        let sample = Data(repeating: 0x22, count: 512)
+        try sample.write(to: source)
+        let entry = MacInstallerCatalog.Entry(release: "7.5.3", language: "US English", folder: input, media: [source])
+        let output = try ClassicInstallerMedia.prepare([entry], in: root)
+        let prepared = output.appendingPathComponent("7.5.3/US-US English/System 7.5.3 - US English.img")
+        #expect(try Data(contentsOf: prepared) == sample)
+        #expect(try Data(contentsOf: source) == sample)
+    }
 }
