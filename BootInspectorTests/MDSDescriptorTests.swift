@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import BootInspector
@@ -13,6 +14,10 @@ struct MDSDescriptorTests {
             #expect(result.tracks.map(\.byteOffset) == [17, 2065])
             #expect(result.tracks.map(\.pregap) == [150, 0])
             #expect(result.tracks.allSatisfy { $0.file == mdf })
+            let source = try Data(contentsOf: mdf)
+            let dataHash = Insecure.SHA1.hash(data: source[17..<2065]).map { String(format: "%02x", $0) }.joined()
+            let audioHash = Insecure.SHA1.hash(data: source[2065..<4417]).map { String(format: "%02x", $0) }.joined()
+            #expect(try PlayStationInspector.trackHashes(result) == [1: dataHash, 2: audioHash])
         }
     }
 
