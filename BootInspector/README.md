@@ -88,3 +88,13 @@ TEST_RUNNER_BOOTINSPECTOR_LIBCRYPT_EXPECTED=protected \
 xcodebuild -project BootInspector.xcodeproj -scheme BootInspector \
   -destination 'platform=macOS' -only-testing:BootInspectorTests/LibCryptDiscTests test
 ```
+
+### Build a bootable hybrid copy
+
+Open a supported ISO 9660/UDF data disc in **Mac OS** mode, then choose **Build Bootable Hybrid Copy**. Supply a classic HFS optical image already tested on the target Mac, such as the locally rebuilt Mac OS 8.1 Quadra disc, and choose an output folder. BootInspector writes a separate ISO with an early Apple optical driver and HFS startup volume. It relocates the physical UDF partition and updates ISO file extents while retaining the original file bytes.
+
+This writer targets the tested single-primary-volume ISO 9660 bridge with one physical UDF Type 1 partition, matching UDF descriptor sequences, and an unused ISO system area. It rejects layouts that need other relocation rules, including supplementary ISO namespaces and extra UDF anchors. Choose a fresh output name and test on the intended emulator or machine. The app uses the donor supplied by the user and ships no Apple disc data.
+
+The local acceptance fixture is the unchanged Mac OS Anthology Disk 1 (1999) image. Verify the original and output with independent ISO 9660 and UDF readers, compare the file inventories and contents, and cold-boot the output in UTM's Quadra 800 profile. Keep the original and donor local.
+
+For the opt-in Xcode fixture check, set `TEST_RUNNER_BOOTINSPECTOR_HYBRID_SOURCE`, `TEST_RUNNER_BOOTINSPECTOR_HYBRID_DONOR`, and `TEST_RUNNER_BOOTINSPECTOR_HYBRID_EXPECTED_SHA256` before running the unit tests. Use temporary paths readable by the test runner. With the anthology SHA-256 `9fb87983adad19bf0b31a259cb0dde086949b506a488ff5595f439fe1bcce182` and Mac OS 8.1 donor SHA-256 `968944b2ac0053faac529f8a6e8c72312a4f6bdbeb5187c6309ce71c60a9eb64`, the verified output SHA-256 is `2ba4b31debaa3b2cf6b198fc10bcf17ebb7495ec0180e0c44003b754f608d357`. The host can read both data namespaces. The Quadra boot check verifies the HFS startup volume. It does not establish that classic Finder exposes the ISO/UDF namespace alongside the HFS volume.

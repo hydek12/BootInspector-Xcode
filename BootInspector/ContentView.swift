@@ -55,6 +55,7 @@ nonisolated struct ImageReport {
     let hasApplePartitionMap: Bool
     let apmBlockStride: Int
     let hasISO9660: Bool
+    let hasUDF: Bool
     let isoVolumeID: String
     let partitions: [PartitionRecord]
     let verdictTitle: String
@@ -90,6 +91,7 @@ nonisolated struct DiskImageInspector {
             headerData.readASCII(at: $0 + 1, length: 5) == "CD001"
         }
         let hasISO = volumeOffset != nil
+        let hasUDF = (16..<32).contains { ["NSR02", "NSR03"].contains(headerData.readASCII(at: $0 * 2048 + 1, length: 5)) }
         let isoVolID = volumeOffset.map { headerData.readASCII(at: $0 + 40, length: 32) } ?? ""
 
         // 3. Detect Apple Partition Map ("PM" = 0x504D) at 512-byte or 2048-byte stride
@@ -186,6 +188,10 @@ nonisolated struct DiskImageInspector {
             isBootablePPC = false
             verdictTitle = "APPLE PARTITION MAP DETECTED"
             verdictDetail = "The map has no readable HFS or HFSX entry with verified PowerPC boot files."
+        } else if hasISO && hasUDF {
+            isBootablePPC = false
+            verdictTitle = "ISO 9660 / UDF DATA DISC"
+            verdictDetail = "The disc has no recognized Mac startup volume. A supported bridge disc can be rebuilt with a boot-tested classic Mac optical donor."
         } else if hasISO {
             isBootablePPC = false
             verdictTitle = "PC / ISO-9660 ONLY — NOT BOOTABLE ON PPC"
@@ -204,6 +210,7 @@ nonisolated struct DiskImageInspector {
             hasApplePartitionMap: hasAPM,
             apmBlockStride: apmStride,
             hasISO9660: hasISO,
+            hasUDF: hasUDF,
             isoVolumeID: isoVolID,
             partitions: partitions,
             verdictTitle: verdictTitle,
@@ -303,6 +310,7 @@ struct ContentView: View {
     @State private var sectorSummary: CDSectorIntegrity.Summary?
     @State private var toolBusy = false
     @State private var toolError: String?
+    @State private var hybridOutput: URL?
     @State private var convertedFolder: URL?
     @State private var isTargeted = false
 
@@ -455,6 +463,18 @@ struct ContentView: View {
                     .padding(6)
                 }
 
+                if r.hasISO9660 && r.hasUDF && !r.hasApplePartitionMap && r.partitions.isEmpty {
+                    HStack {
+                        Button("Build Bootable Hybrid Copy…") { buildHybridCopy() }
+                            .disabled(toolBusy)
+                        if let hybridOutput {
+                            Button("Show Hybrid Copy in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([hybridOutput])
+                            }
+                        }
+                    }
+                }
+
                 // Partition Map Table
                 GroupBox(r.hasApplePartitionMap ? "Apple Partition Map Entries" : "Mac Volumes") {
                     if r.partitions.isEmpty {
@@ -561,6 +581,35 @@ struct ContentView: View {
         }
     }
 
+    private func buildHybridCopy() {
+        guard let source = currentURL else { return }
+        let donorPicker = NSOpenPanel()
+        donorPicker.prompt = "Choose Donor"
+        donorPicker.message = "Choose a classic HFS optical image that already boots on the target Mac."
+        donorPicker.allowedContentTypes = [.item]
+        guard donorPicker.runModal() == .OK, let donor = donorPicker.url,
+              let directory = selectFolder("Choose Hybrid Output Folder") else { return }
+        let filename = source.deletingPathExtension().lastPathComponent + " (bootable hybrid).iso"
+        let output = directory.appendingPathComponent(filename)
+        let folder = trackFolder
+        hybridOutput = nil
+        toolBusy = true
+        toolError = nil
+        Task {
+            defer { toolBusy = false }
+            let result = await Task.detached(priority: .utility) {
+                let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+                defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
+                try MacHybridImage.build(source: source, donor: donor, destination: output, outputFolder: directory)
+            }.result
+            guard currentURL == source, !consoleMode else { return }
+            switch result {
+            case .success: hybridOutput = output
+            case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
     private func saveMacRepair(_ plan: MacBlessingRepair.Plan) {
         guard let source = currentURL else { return }
         let name = source.deletingPathExtension().lastPathComponent + " (repaired)"
@@ -643,6 +692,7 @@ struct ContentView: View {
         report = nil
         cueRepair = nil
         macRepair = nil
+        hybridOutput = nil
         inspecting = true
         errorMessage = nil
         toolError = nil
