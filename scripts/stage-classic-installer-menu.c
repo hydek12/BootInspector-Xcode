@@ -26,6 +26,35 @@ static void join(char *out, size_t limit, const char *directory, const char *nam
     check(length >= 0 && (size_t)length < limit, "Path too long:", name);
 }
 
+/* hfs_create and hfs_mkdir start icons at (0, 0). Lay out the finished
+ * chooser after staging so moved updates and copied files share one grid. */
+static void arrange_icons(hfsvol *volume, const char *folder)
+{
+    hfsdir *items = hfs_opendir(volume, folder);
+    check(items != NULL, "Open folder for Finder layout", folder);
+    unsigned int index = 0;
+    for (;;) {
+        hfsdirent item;
+        errno = 0;
+        if (hfs_readdir(items, &item) < 0) {
+            check(errno == ENOENT, "Read folder for Finder layout", folder);
+            break;
+        }
+        if (item.fdflags & HFS_FNDR_ISINVISIBLE) continue;
+        int is_folder = (item.flags & HFS_ISDIR) != 0;
+        char path[1024];
+        join(path, sizeof path, folder, item.name, is_folder);
+        unsigned int row = index / 3;
+        check(row <= (32767 - 40) / 68, "Too many icons for Finder layout", folder);
+        item.fdlocation.h = 80 + (index % 3) * 150;
+        item.fdlocation.v = 40 + row * 68;
+        check(hfs_setattr(volume, path, &item) == 0, "Set Finder icon position", path);
+        ++index;
+        if (is_folder) arrange_icons(volume, path);
+    }
+    check(hfs_closedir(items) == 0, "Close folder after Finder layout", folder);
+}
+
 static void remove_donor_extras(hfsvol *volume, const char *directory)
 {
     for (;;) {
@@ -330,6 +359,7 @@ int main(int argc, char **argv)
             add_installer(target, source, language, updates, policy);
         }
     }
+    arrange_icons(target, menu);
     hfsdirent menu_entry;
     check(hfs_stat(target, menu, &menu_entry) == 0, "Read menu folder ID", menu);
     check(hfs_umount(target) == 0, "Save disposable donor copy", argv[1]);
