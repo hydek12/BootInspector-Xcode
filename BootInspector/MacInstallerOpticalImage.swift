@@ -8,12 +8,31 @@ nonisolated enum MacInstallerOpticalImage {
         return tool
     }
 
-    static func build(donor: URL, installer: URL, release: String, language: String, destination: URL) throws {
+    enum Failure: LocalizedError {
+        case mountedInstallerRequired, wrongMountedFolder, writableVolume
+        var errorDescription: String? {
+            switch self {
+            case .mountedInstallerRequired:
+                "This installer volume uses HFS+. Choose Prepare Selected Media, mount the exported disk image, then use Build from Mounted Installer."
+            case .wrongMountedFolder:
+                "Choose the Software Installers folder on the mounted HFS+ installer volume."
+            case .writableVolume:
+                "The installer volume is mounted read-write. Eject it and mount the prepared disk image read-only before selecting its Software Installers folder."
+            }
+        }
+    }
+
+    static func build(donor: URL, installer: URL, release: String, language: String, destination: URL,
+                      mountedInstaller: URL? = nil) throws {
         guard let tool = stagingTool else {
             throw MacHybridImage.Failure("This build is missing the classic HFS staging helper.")
         }
         let scoped = donor.startAccessingSecurityScopedResource()
-        defer { if scoped { donor.stopAccessingSecurityScopedResource() } }
+        let mountedScope = mountedInstaller?.startAccessingSecurityScopedResource() ?? false
+        defer {
+            if scoped { donor.stopAccessingSecurityScopedResource() }
+            if mountedScope { mountedInstaller?.stopAccessingSecurityScopedResource() }
+        }
         let source = try FileHandle(forReadingFrom: donor)
         defer { try? source.close() }
         let bytes = try source.seekToEnd()
@@ -44,21 +63,43 @@ nonisolated enum MacInstallerOpticalImage {
         let size = try volume.seekToEnd()
         try volume.seek(toOffset: 1024)
         guard size > 2_000_000, size.isMultiple(of: 512),
-              let signature = try volume.read(upToCount: 126), signature.count == 126,
-              signature.prefix(2).elementsEqual("BD".utf8),
-              !signature[124..<126].elementsEqual("H+".utf8),
-              !signature[124..<126].elementsEqual("HX".utf8) else {
-            throw MacHybridImage.Failure("Bootable optical export requires a single classic HFS installer volume.")
+              let signature = try volume.read(upToCount: 126), signature.count == 126 else {
+            throw MacHybridImage.Failure("The selected media is not a single Macintosh installer volume. Prepare it separately for its original media type.")
+        }
+        let extended = ["H+", "HX"].contains {
+            signature.prefix(2).elementsEqual($0.utf8) ||
+                (signature.prefix(2).elementsEqual("BD".utf8) && signature[124..<126].elementsEqual($0.utf8))
+        }
+        let input: URL
+        if extended {
+            guard let mountedInstaller else { throw Failure.mountedInstallerRequired }
+            let values = try mountedInstaller.resourceValues(forKeys: [.isDirectoryKey, .volumeIsReadOnlyKey])
+            guard mountedInstaller.lastPathComponent == "Software Installers", values.isDirectory == true else {
+                throw Failure.wrongMountedFolder
+            }
+            guard values.volumeIsReadOnly == true else { throw Failure.writableVolume }
+            input = mountedInstaller
+        } else {
+            guard signature.prefix(2).elementsEqual("BD".utf8) else {
+                throw MacHybridImage.Failure("The selected image has no supported HFS volume header.")
+            }
+            input = installer
         }
 
         let fm = FileManager.default
-        try fm.copyItem(at: donor, to: destination)
+        let work = fm.temporaryDirectory.appendingPathComponent("BootInspector-optical-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: work) }
+        let stagedDonor = work.appendingPathComponent("optical.iso")
+        let stagedInstaller = work.appendingPathComponent("installer")
+        try fm.copyItem(at: donor, to: stagedDonor)
+        try fm.copyItem(at: input, to: stagedInstaller)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stagedDonor.path)
         do {
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             let process = Process()
             let messages = Pipe()
             process.executableURL = tool
-            process.arguments = [destination.path, release, language, installer.path]
+            process.arguments = [stagedDonor.path, release, language, stagedInstaller.path]
             process.standardOutput = messages
             process.standardError = messages
             try process.run()
@@ -66,9 +107,12 @@ nonisolated enum MacInstallerOpticalImage {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             process.waitUntilExit()
             guard process.terminationStatus == 0, let folder = UInt32(result), folder >= 16 else {
-                throw MacHybridImage.Failure(result.isEmpty ? "The installer could not be staged on the optical copy." : result)
+                if result.localizedCaseInsensitiveContains("volume full") || result.localizedCaseInsensitiveContains("disk full") {
+                    throw MacHybridImage.Failure("The donor’s HFS volume ran out of space. Choose a bootable donor with more free space, or use the Software Installers folder for an HFS+ volume.")
+                }
+                throw MacHybridImage.Failure(result.isEmpty ? "The HFS staging helper exited before it could copy the installer." : result)
             }
-            let output = try FileHandle(forUpdating: destination)
+            let output = try FileHandle(forUpdating: stagedDonor)
             defer { try? output.close() }
             let headers = [(start + 2) * 512, (start + count - 2) * 512]
             for offset in headers {
@@ -82,9 +126,7 @@ nonisolated enum MacInstallerOpticalImage {
                 let field = Data((0..<4).map { UInt8(truncatingIfNeeded: folder >> (24 - $0 * 8)) })
                 try output.write(contentsOf: field)
             }
-        } catch {
-            try? fm.removeItem(at: destination)
-            throw error
         }
+        try fm.moveItem(at: stagedDonor, to: destination)
     }
 }

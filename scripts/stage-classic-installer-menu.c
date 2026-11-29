@@ -4,7 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <hfs.h>
+#include "hfs.h"
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
+#endif
 
 static void check(int ok, const char *action, const char *path)
 {
@@ -112,6 +118,89 @@ static void add_installer(hfsvol *target, const char *volume, const char *folder
     check(hfs_closedir(root) == 0 && hfs_umount(source) == 0, "Close installer", volume);
 }
 
+#ifdef __APPLE__
+static void mounted_name(char bytes[32], const char *name)
+{
+    CFStringRef utf8 = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    check(utf8 != NULL, "Decode mounted filename", name);
+    CFMutableStringRef normalized = CFStringCreateMutableCopy(NULL, 0, utf8);
+    CFRelease(utf8);
+    check(normalized != NULL, "Normalize mounted filename", name);
+    CFStringNormalize(normalized, kCFStringNormalizationFormC);
+    int valid = CFStringGetCString(normalized, bytes, 32, kCFStringEncodingMacRoman);
+    CFRelease(normalized);
+    check(valid, "Filename exceeds classic Mac Roman limits", name);
+    for (char *p = bytes; *p; ++p) if (*p == ':') *p = '/';
+}
+
+static void copy_mounted_fork(hfsfile *out, const char *path, int resource)
+{
+    FILE *in = fopen(path, "rb");
+    if (!in && resource && (errno == ENOENT || errno == ENOTDIR)) return;
+    check(in != NULL, "Read mounted file fork", path);
+    check(hfs_setfork(out, resource) == 0, "Select destination fork", path);
+    unsigned char buffer[65536];
+    size_t size;
+    while ((size = fread(buffer, 1, sizeof buffer, in)) != 0)
+        check(hfs_write(out, buffer, size) == size, "Write mounted file fork", path);
+    check(!ferror(in), "Read mounted file fork", path);
+    check(fclose(in) == 0, "Close mounted file fork", path);
+}
+
+static void import_mounted_folder(hfsvol *target, const char *source, const char *to)
+{
+    check(hfs_mkdir(target, to) == 0, "Create mounted installer folder", to);
+    DIR *directory = opendir(source);
+    check(directory != NULL, "Open mounted installer folder", source);
+    for (;;) {
+        errno = 0;
+        struct dirent *file = readdir(directory);
+        if (!file) {
+            check(errno == 0, "Read mounted installer folder", source);
+            break;
+        }
+        if (!strcmp(file->d_name, ".") || !strcmp(file->d_name, "..") ||
+            !strcmp(file->d_name, ".DS_Store") || !strcmp(file->d_name, "Desktop DB") ||
+            !strcmp(file->d_name, "Desktop DF")) continue;
+        char path[4096], destination[1024], name[32];
+        int n = snprintf(path, sizeof path, "%s/%s", source, file->d_name);
+        check(n > 0 && (size_t)n < sizeof path, "Mounted path too long", file->d_name);
+        struct stat info;
+        check(lstat(path, &info) == 0, "Read mounted item", path);
+        if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) continue;
+        mounted_name(name, file->d_name);
+        join(destination, sizeof destination, to, name, S_ISDIR(info.st_mode));
+        if (S_ISDIR(info.st_mode)) {
+            import_mounted_folder(target, path, destination);
+            continue;
+        }
+        unsigned char metadata[32];
+        ssize_t length = getxattr(path, "com.apple.FinderInfo", metadata, sizeof metadata, 0, XATTR_NOFOLLOW);
+        check(length == 32 || (length < 0 && errno == ENOATTR), "Read Finder metadata", path);
+        char type[5] = "????", creator[5] = "????";
+        if (length == 32) {
+            if (metadata[0]) memcpy(type, metadata, 4);
+            if (metadata[4]) memcpy(creator, metadata + 4, 4);
+        }
+        hfsfile *out = hfs_create(target, destination, type, creator);
+        check(out != NULL, "Create mounted installer file", destination);
+        copy_mounted_fork(out, path, 0);
+        char fork[4096];
+        n = snprintf(fork, sizeof fork, "%s/..namedfork/rsrc", path);
+        check(n > 0 && (size_t)n < sizeof fork, "Mounted resource path too long", path);
+        copy_mounted_fork(out, fork, 1);
+        if (length == 32) {
+            hfsdirent item;
+            check(hfs_fstat(out, &item) == 0, "Read target Finder metadata", destination);
+            item.fdflags = metadata[8] << 8 | metadata[9];
+            check(hfs_fsetattr(out, &item) == 0, "Set target Finder metadata", destination);
+        }
+        check(hfs_close(out) == 0, "Close mounted installer file", destination);
+    }
+    check(closedir(directory) == 0, "Close mounted installer folder", source);
+}
+#endif
+
 static void add_external_media(hfsvol *target, const char *folder)
 {
     char path[1024];
@@ -177,6 +266,13 @@ int main(int argc, char **argv)
                 transfer(target, target, installer, to, &existing);
             }
         } else {
+#ifdef __APPLE__
+            struct stat info;
+            if (stat(source, &info) == 0 && S_ISDIR(info.st_mode)) {
+                import_mounted_folder(target, source, language);
+                continue;
+            }
+#endif
             add_installer(target, source, language);
         }
     }
