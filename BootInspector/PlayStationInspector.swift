@@ -6,6 +6,7 @@ nonisolated struct PlayStationTrack: Identifiable, Sendable {
     let type: String
     let file: URL
     let sectorBytes: Int?
+    var scrambled = false
     var cueFileType: String?
     var index00: Int?
     var index01: Int?
@@ -212,8 +213,9 @@ nonisolated enum PlayStationInspector {
                 }
             }
         }
-        if sections.first(where: { $0.0 == "DISC" })?.1["DATATRACKSSCRAMBLED"] == "1" {
-            throw InspectionError("This CloneCD image has scrambled data sectors. Convert it to descrambled CUE/BIN or CHD first.")
+        let scrambled = sections.first(where: { $0.0 == "DISC" })?.1["DATATRACKSSCRAMBLED"] == "1"
+        if scrambled {
+            report.warnings.append("CloneCD data sectors are descrambled for inspection. Track hashes use the stored bytes.")
         }
         for (section, fields) in sections where section.hasPrefix("TRACK ") {
             guard let number = Int(section.dropFirst(6)), (1...99).contains(number),
@@ -227,7 +229,8 @@ nonisolated enum PlayStationInspector {
             default: "Unknown"
             }
             report.tracks.append(PlayStationTrack(id: number, type: type, file: image,
-                sectorBytes: sectorSizes[type], index00: fields["INDEX 0"].flatMap(Int.init),
+                sectorBytes: sectorSizes[type], scrambled: scrambled && type.hasPrefix("MODE"),
+                index00: fields["INDEX 0"].flatMap(Int.init),
                 index01: fields["INDEX 1"].flatMap(Int.init)))
         }
         guard !report.tracks.isEmpty else { throw InspectionError("The CloneCD descriptor contains no supported track records.") }
@@ -352,8 +355,17 @@ nonisolated enum PlayStationInspector {
     }
 
     private static func sector(_ handle: FileHandle, track: PlayStationTrack, block: Int) throws -> Data {
-        let seek = ((track.index01 ?? 0) + block) * (track.sectorBytes ?? 2048) + payloadOffset(track.type)
-        try handle.seek(toOffset: UInt64(seek))
+        let stride = track.sectorBytes ?? 2048
+        let start = ((track.index01 ?? 0) + block) * stride
+        let payload = payloadOffset(track.type)
+        if track.scrambled {
+            try handle.seek(toOffset: UInt64(start))
+            var raw = try handle.read(upToCount: stride) ?? Data()
+            guard raw.count == stride else { throw InspectionError("Truncated scrambled data sector.") }
+            CDSectorScrambling.toggle(&raw, stride: stride)
+            return Data(raw[payload..<(payload + 2048)])
+        }
+        try handle.seek(toOffset: UInt64(start + payload))
         return try handle.read(upToCount: 2048) ?? Data()
     }
 
