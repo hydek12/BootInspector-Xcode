@@ -471,6 +471,8 @@ struct ContentView: View {
                             .disabled(toolBusy)
                         Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
                             .disabled(toolBusy)
+                        Button("Mount Disc Image") { mountAnthologyImage() }
+                            .disabled(toolBusy)
                         if let hybridOutput {
                             Button("Show Hybrid Copy in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([hybridOutput])
@@ -585,8 +587,33 @@ struct ContentView: View {
         }
     }
 
+    private func mountAnthologyImage() {
+        guard let source = currentURL,
+              let mounter = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskImageMounter") else {
+            toolError = "DiskImageMounter is unavailable. Open the image in Finder to mount the disc."
+            return
+        }
+        toolError = nil
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        NSWorkspace.shared.open([source], withApplicationAt: mounter, configuration: configuration) { _, error in
+            guard let error else { return }
+            Task { @MainActor in
+                guard currentURL == source else { return }
+                toolError = "Could not open the image in DiskImageMounter. \(error.localizedDescription)"
+            }
+        }
+    }
+
     private func browseAnthologyInstallers() {
-        guard let volume = selectFolder("Choose Mounted Anthology Volume") else { return }
+        guard let source = currentURL else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        panel.prompt = "Browse Installers"
+        panel.message = "Choose the mounted anthology disc or its Releases folder. If it is missing, use Mount Disc Image first."
+        guard panel.runModal() == .OK, let volume = panel.url else { return }
         toolBusy = true
         toolError = nil
         Task {
@@ -594,6 +621,7 @@ struct ContentView: View {
             let result = await Task.detached(priority: .utility) {
                 try MacInstallerCatalog.scan(volume)
             }.result
+            guard currentURL == source, !consoleMode else { return }
             switch result {
             case .success(let catalog): installerCatalog = catalog
             case .failure(let error): toolError = error.localizedDescription

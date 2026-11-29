@@ -56,7 +56,15 @@ nonisolated struct MacInstallerCatalog: Identifiable {
         let scope = root.startAccessingSecurityScopedResource()
         defer { if scope { root.stopAccessingSecurityScopedResource() } }
         let releaseRoot = root.lastPathComponent == "Releases" ? root : root.appendingPathComponent("Releases")
-        let entries = try folders(releaseRoot).flatMap { folder -> [Entry] in
+        let releaseFolders: [URL]
+        do {
+            releaseFolders = try folders(releaseRoot)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [
+                NSLocalizedDescriptionKey: "Choose the mounted anthology disc or its Releases folder. If the disc is missing, use Mount Disc Image first."
+            ])
+        }
+        let entries = try releaseFolders.flatMap { folder -> [Entry] in
             guard folder.lastPathComponent.range(of: #"^(Mac OS )?[0-9]+\.[0-9]+"#,
                                                  options: .regularExpression) != nil else { return [] }
             return try releases(folder)
