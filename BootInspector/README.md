@@ -54,6 +54,12 @@ Boot metadata, sector integrity, and CHD verification describe image structure. 
 
 BootInspector uses the MIT license. Bundled disc tools keep their own licenses. The audited Apple Silicon package includes the exact corresponding source archives and build recipes alongside the app, with notices inside the app under `Contents/Resources/ThirdPartyLicenses`. Its FFmpeg helper comes from the official FFmpeg 9.0 source and uses the LGPL audio-only configuration. Its chdman comes from the verified Homebrew 0.289 bottle. See the [disc tools audit](../docs/disc-tools-release.md) for exact components, provenance, and redistribution details.
 
+## Verified workflows
+
+- **Sega Saturn and Batocera.** BootInspector's audited helpers rebuilt the Japanese Castlevania CUE as a two-track CHD. The original data track matched byte for byte, and chdman verified the CHD. On Batocera 44u2v, RetroArch Kronos 2.7.0 reached the **Press Start** screen. The original CUE, ISO, and MP3 and the previous WAV and CHD kept their pre-test checksums. Test CHD SHA-256 `2a26ab2034db748a21630289e4a764084e8b1afdeaebbc4fc9b4aed7ec247424`.
+- **PlayStation.** The clean Japanese Ultima Underworld Rev 1 CUE retained its verified PS-X EXE boot entry, `SLPS-00742` serial, Japan region, and four-track layout.
+- **Mac OS.** The Xcode regression test checks that a malformed image with a zero-entry Apple Partition Map returns an inspection report without crashing.
+
 ## Project information
 
 [Agent and release rules](../AGENTS.md) · [MIT license](LICENSE)

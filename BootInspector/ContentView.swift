@@ -99,7 +99,8 @@ struct DiskImageInspector {
             let totalEntries = Int(headerData.readUInt32BE(at: apmStride + 4) ?? 1)
             let safeMax = min(totalEntries, 64)
 
-            for idx in 1...safeMax {
+            for entry in 0..<safeMax {
+                let idx = entry + 1
                 let entryOffset = idx * apmStride
                 guard entryOffset + 136 <= headerData.count else { break }
                 guard headerData.readUInt16BE(at: entryOffset) == 0x504D else { break }
