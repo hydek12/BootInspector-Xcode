@@ -1,27 +1,55 @@
 # BootInspector
-A drag-and-drop macOS utility that reads raw .iso, .img, and .toast headers to check whether an image contains a valid Apple Partition Map (APM) and a blessed tbxi System Folder before you mount it in UTM or QEMU.
 
+BootInspector is a macOS utility for inspecting disc images before mounting them in QEMU, UTM, or a console emulator. It reads classic Mac OS boot metadata, identifies PlayStation and Sega Saturn discs, and can save a portable CUE with WAV audio or build a verified CHD. Inspection is read-only. Conversion and repair create separate output files.
 
-## PlayStation disc inspection
+## Quick start
 
-Use **PlayStation** mode for raw images or cooked ISO. The app detects raw sector layouts by content, including 2,352-byte sectors and 2,448-byte sectors with subchannel data. Opening a CUE, CHD, CCD, ECM, or playlist selects PlayStation mode automatically.
+1. Build and run `BootInspector.xcodeproj` in Xcode using the **BootInspector** scheme.
+2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. Opening a CUE, CHD, CCD, ECM, or playlist switches to console disc inspection automatically. Recognized boot data selects PlayStation or Sega Saturn.
+3. If companion files are unreadable, use **Grant Track Folder Access** to authorize their folder. For playlists, use **Grant Playlist Folder Access**.
 
-| Input | Inspection |
+## Feature list
+
+| Area | Features |
 |---|---|
-| CUE/BIN, BIN, IMG, ISO, raw MDF | Boot data, region evidence, track layout, and optional track hashes. Direct MDF inspection covers readable raw sectors only. |
-| CloneCD CCD/IMG/SUB | Unscrambled data, CD audio track boundaries, and companion SUB presence. |
-| CHD v5 | Track metadata and native boot inspection when libchdr is bundled. A separately installed chdman provides an extraction fallback. |
-| TOC, NRG, GDI | Optional conversion with chdman for layouts supported by the installed tool. |
-| M3U/M3U8 | Local disc list. Open individual members for inspection. |
-| ECM | Temporary sector reconstruction with an ECM checksum check and PlayStation boot inspection. |
-| MDS, PBP and compressed ISO variants | Format-specific conversion guidance. |
+| Classic Mac OS | Inspect Driver Descriptor Maps, ISO 9660 volume IDs, and Apple Partition Maps with 512- or 2,048-byte entries. Show partition names, types, offsets, and sizes. Read the blessed System Folder ID on HFS, HFS+, and HFSX. Show the structural PowerPC boot verdict and suggest an OpenBIOS boot command when a blessed partition is found. |
+| PlayStation | Read ISO 9660, SYSTEM.CNF, and the PS-X EXE header. Report the normalized game serial, boot path, executable validation, and region evidence from the boot serial and license area. Flag conflicting region evidence and show SBI or SUB companions where accessible. |
+| Sega Saturn | Identify the Saturn boot header in the first data sector. Show the disc title, product code, version, release date, disc number, and region codes. Flag CUE tracks using MP3 audio for Beetle Saturn or chdman. |
+| Track inspection | Show backing files, track modes, sector sizes, known starts and lengths, and pregaps. Calculate optional SHA-1 hashes for tracks with known stored boundaries. Verify EDC and ECC on supported raw data sectors and report mismatches and unchecked cases. |
+| BIOS tools | Show regional PlayStation BIOS examples and match known firmware by SHA-256 from a user-selected folder. For PAL Alundra Recompiled, select the exact SCPH-5552 profile when the disc serial is SLES-01135. |
+| CUE tools | Preview a repair for a missing PlayStation BIN and save a separate CUE. Decode MP3 audio to CD-quality PCM WAV, rewrite the FILE references, and export the CUE and its companion tracks together. Optionally build and verify a CHD. |
+| Library and playlists | Open individual discs from local M3U or M3U8 playlists and flag missing entries. Recursively scan a folder, group descriptors with their companion files, and export results as CSV or JSON. |
 
-Use **Grant Track Folder Access** for companion files and **Calculate Track SHA-1** to hash individual stored tracks, including stored pregaps. Firmware filenames are regional examples. Exact requirements depend on the selected emulator or recompilation. Structural checks do not run the game.
+## Image formats
 
-**Scan BIOS Folder** identifies known firmware by SHA-256, including the exact Alundra Recompiled profile for SLES-01135. **Preview CUE Repair** validates a replacement for a missing BIN, then lets you save a new CUE beside the original. **Verify Raw Sector EDC/ECC** checks supported raw data tracks for sector corruption.
+| Input | What BootInspector can read |
+|---|---|
+| Mac OS ISO, IMG, TOAST, CDR | Raw disc structure and partition boot metadata. Compressed DMG and NDIF containers may need conversion first. |
+| CUE/BIN, BIN, IMG, ISO, raw MDF | Console boot and track information. Standalone data images omit companion tracks and layout information from a CUE. Recognized raw layouts include 2,352-byte sectors and 2,448-byte sectors with subchannel data. |
+| CloneCD CCD/IMG/SUB | Unscrambled data sectors, audio track boundaries, and SUB presence. |
+| CHD v5 | CD track metadata. Read boot data directly with bundled libchdr, or choose **Inspect With chdman** for the extraction fallback. The batch scanner uses the native decoder when available. |
+| TOC, NRG, GDI | Inspect by temporary conversion when the selected chdman supports the layout. |
+| ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
+| M3U / M3U8 | Inspect local playlist members individually. |
+| MDS, PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
 
-**Scan Library** recursively groups descriptors and their companion files, then exports the scan as JSON or CSV. The batch scan uses native CHD boot inspection when available and skips external extraction.
+## Convert CUE audio or export a CHD
 
-### Bundle the native CHD decoder
+1. Open the CUE in **PlayStation** or **Sega Saturn** mode and grant access to its track folder if prompted by the report.
+2. Choose **Convert MP3 Tracks to WAV** for a rewritten CUE and WAV tracks, or **Export Verified CHD** to also build and verify a CHD. MP3 conversion uses FFmpeg and CHD export uses MAME chdman. The app uses bundled tools when present and offers a tool picker otherwise.
+3. Choose an output parent folder. BootInspector saves a new **Converted** folder with the rewritten CUE, copied data and other track files, decoded WAV files, and the CHD when requested. Use **Show Converted Disc in Finder** to locate the result.
 
-Build BootInspector in Xcode, then run `sh bundle-libchdr.sh /path/to/BootInspector.app` with CMake and the Xcode command-line tools available. The script builds a pinned libchdr revision for the app’s architectures, embeds its dylib, and signs the local build ad hoc by default. Pass a signing identity as the second argument if needed. Use a fresh local build as the input to the script. Native inspection decodes requested CD hunks directly from the CHD and leaves the source untouched.
+The converter keeps the original input files and preserves CUE track order, index, pregap, and postgap directives. WAV output is 44.1 kHz, 16-bit stereo PCM. MP3 decoding retains the quality of the available MP3 audio. CHD export runs chdman verification before publishing the output folder.
+
+## Build and optional tools
+
+- The checked-in Xcode project targets macOS 27.2. Use an Xcode installation with the corresponding macOS SDK and select the **BootInspector** scheme.
+- Standard Mac OS, PlayStation, and Saturn inspection uses the app alone.
+- For a sandboxed build with conversion enabled, run `sh BootInspector/bundle-disc-tools.sh /path/to/BootInspector.app /path/to/ffmpeg /path/to/chdman` from the repository root after building and signing the app. Supply tools for the app architecture with self-contained dependencies or include their matching, signed libraries at the expected loader paths. The script embeds and signs the helpers with sandbox inheritance and re-signs the app. Pass a signing identity as the fourth argument if needed. A sandbox can block executables selected outside the bundle.
+- For native CHD boot reads, build a fresh app and run `sh BootInspector/bundle-libchdr.sh /path/to/BootInspector.app` from the repository root. The script requires CMake and the Xcode command-line tools, builds the pinned libchdr revision for the app architectures, and embeds the dylib and its licenses. It signs ad hoc by default and accepts a signing identity as its second argument.
+
+Boot metadata, sector integrity, and CHD verification describe image structure. Emulator boot and gameplay tests are separate checks. Use the BIOS required by the selected emulator or recompilation.
+
+## Project information
+
+[Agent and release rules](../AGENTS.md) · [MIT license](LICENSE)
