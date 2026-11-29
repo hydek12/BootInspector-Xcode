@@ -99,7 +99,8 @@ struct DiskImageInspector {
             let totalEntries = Int(headerData.readUInt32BE(at: apmStride + 4) ?? 1)
             let safeMax = min(totalEntries, 64)
 
-            for idx in 1...safeMax {
+            for entry in 0..<safeMax {
+                let idx = entry + 1
                 let entryOffset = idx * apmStride
                 guard entryOffset + 136 <= headerData.count else { break }
                 guard headerData.readUInt16BE(at: entryOffset) == 0x504D else { break }
@@ -233,7 +234,16 @@ struct DiskImageInspector {
 struct ContentView: View {
     @State private var report: ImageReport?
     @State private var errorMessage: String?
-    @State private var playStationMode = false
+    private enum DiscMode: String, CaseIterable, Identifiable {
+        case macOS = "Mac OS"
+        case playStation = "PlayStation"
+        case saturn = "Sega Saturn"
+
+        var id: Self { self }
+    }
+
+    @State private var mode = DiscMode.macOS
+    private var consoleMode: Bool { mode != .macOS }
     @State private var psReport: PlayStationReport?
     @State private var currentURL: URL?
     @State private var trackFolder: URL?
@@ -248,6 +258,7 @@ struct ContentView: View {
     @State private var sectorSummary: CDSectorIntegrity.Summary?
     @State private var toolBusy = false
     @State private var toolError: String?
+    @State private var convertedFolder: URL?
     @State private var isTargeted = false
 
     private let playStationExtensions: Set<String> = [
@@ -260,14 +271,14 @@ struct ContentView: View {
             // Header & File Picker Bar
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(playStationMode ? "PlayStation Disc Inspector" : "HFS / ISO Partition & Blessing Inspector")
+                    Text(consoleMode ? "\(mode.rawValue) Disc Inspector" : "HFS / ISO Partition & Blessing Inspector")
                         .font(.headline)
-                    Text(playStationMode ? "Inspect boot identity, firmware guidance, and CD tracks" : "Inspect raw .iso, .toast, .img, or .cdr files for QEMU / UTM PowerPC bootability")
+                    Text(consoleMode ? "Inspect boot identity and CD tracks" : "Inspect raw .iso, .toast, .img, or .cdr files for QEMU / UTM PowerPC bootability")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                if playStationMode {
+                if consoleMode {
                     Button(toolBusy ? "Working…" : "Scan Library…") { scanLibrary() }
                         .disabled(toolBusy)
                 }
@@ -277,26 +288,33 @@ struct ContentView: View {
                 .keyboardShortcut("o", modifiers: .command)
             }
 
-            Picker("Disc type", selection: $playStationMode) {
-                Text("Mac OS").tag(false)
-                Text("PlayStation").tag(true)
+            Picker("Disc type", selection: Binding(get: { mode }, set: { selection in
+                guard selection != mode else { return }
+                mode = selection
+                if let currentURL { analyze(url: currentURL, detectConsole: false) }
+            })) {
+                ForEach(DiscMode.allCases) { option in
+                    Text(option.rawValue).tag(option)
+                }
             }
             .pickerStyle(.segmented)
-            .onChange(of: playStationMode) {
-                if let currentURL { analyze(url: currentURL) }
-            }
 
             if inspecting {
                 ProgressView("Reading disc image…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if playStationMode, let psReport {
+            } else if consoleMode, let psReport {
                 playStationReportView(psReport)
-            } else if !playStationMode, let report {
+            } else if !consoleMode, let report {
                 reportView(report)
             } else {
                 dropZoneView
             }
 
+            if let convertedFolder {
+                Button("Show Converted Disc in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([convertedFolder])
+                }
+            }
             if let toolError {
                 Text(toolError).font(.caption).foregroundStyle(.red)
             }
@@ -324,10 +342,10 @@ struct ContentView: View {
             Image(systemName: "opticaldisc")
                 .font(.system(size: 44))
                 .foregroundColor(isTargeted ? .accentColor : .secondary)
-            Text(playStationMode ? "Drop a PlayStation disc image here" : "Drop a Mac OS .iso, .toast, or .img file here")
+            Text(consoleMode ? "Drop a \(mode.rawValue) disc image here" : "Drop a Mac OS .iso, .toast, or .img file here")
                 .font(.title3)
                 .fontWeight(.medium)
-            Text(playStationMode ? "Open CUE/BIN, raw images, ISO, CHD, CloneCD, or a disc playlist." : "Checks Block 0 DDM, Apple Partition Map (APM), ISO-9660 descriptors, and HFS/HFS+ System Folder blessing")
+            Text(consoleMode ? "Open CUE/BIN, raw images, ISO, CHD, CloneCD, or a disc playlist." : "Checks Block 0 DDM, Apple Partition Map (APM), ISO-9660 descriptors, and HFS/HFS+ System Folder blessing")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -481,24 +499,24 @@ struct ContentView: View {
     private func open(url: URL) {
         currentURL = url
         trackFolder = nil
-        if playStationExtensions.contains(url.pathExtension.lowercased()), !playStationMode {
-            playStationMode = true
-        } else {
-            analyze(url: url)
+        if playStationExtensions.contains(url.pathExtension.lowercased()), !consoleMode {
+            mode = .playStation
         }
+        analyze(url: url)
     }
 
-    private func analyze(url: URL) {
+    private func analyze(url: URL, detectConsole: Bool = true) {
         inspection?.cancel()
         errorMessage = nil
         toolError = nil
+        convertedFolder = nil
         alundraProfile = false
         psReport = nil
         report = nil
         hashes = [:]
         sectorSummary = nil
         verifying = false
-        if playStationMode {
+        if consoleMode {
             inspecting = true
             let folder = trackFolder
             inspection = Task {
@@ -509,7 +527,7 @@ struct ContentView: View {
                         return try PlayStationInspector.inspect(url)
                     }.value
                     guard !Task.isCancelled else { return }
-                    psReport = result
+                    presentConsole(result, detectConsole: detectConsole)
                 } catch {
                     guard !Task.isCancelled else { return }
                     errorMessage = error.localizedDescription
@@ -524,6 +542,32 @@ struct ContentView: View {
                 errorMessage = "Failed to inspect image: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func presentConsole(_ input: PlayStationReport, detectConsole: Bool) {
+        var result = input
+        let detected: DiscMode? = if result.saturn != nil {
+            .saturn
+        } else if result.bootPath != nil || result.config != nil {
+            .playStation
+        } else {
+            nil
+        }
+        if let detected, detected != mode {
+            if detectConsole {
+                mode = detected
+            } else {
+                errorMessage = "This image contains a \(detected.rawValue) disc. Select that inspection mode to view it."
+                return
+            }
+        }
+        if mode == .saturn && result.saturn == nil {
+            result.warnings.removeAll { $0.hasPrefix("No PlayStation boot entry") }
+            if result.members.isEmpty && !result.canUseCHDTool {
+                result.warnings.append("No Sega Saturn boot header was found.")
+            }
+        }
+        psReport = result
     }
 
     private func grantTrackFolder(for url: URL) {
@@ -586,12 +630,52 @@ struct ContentView: View {
                     return try PlayStationInspector.inspectUsingCHDTool(report.file, tool: tool)
                 }.value
                 guard !Task.isCancelled else { return }
-                psReport = result
+                presentConsole(result, detectConsole: true)
             } catch {
                 guard !Task.isCancelled else { return }
                 errorMessage = "Could not inspect the CHD boot data: \(error.localizedDescription)"
             }
             inspecting = false
+        }
+    }
+
+    private func convertCue(_ report: PlayStationReport, makeCHD: Bool) {
+        func choose(_ message: String, directory: Bool = false) -> URL? {
+            let panel = NSOpenPanel()
+            panel.message = message
+            panel.canChooseDirectories = directory
+            panel.canChooseFiles = !directory
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+        var ffmpeg: URL?
+        if report.tracks.contains(where: { $0.cueFileType == "MP3" }) {
+            guard let tool = Bundle.main.url(forAuxiliaryExecutable: "ffmpeg") ??
+                choose("Choose the FFmpeg executable to decode the MP3 audio tracks.") else { return }
+            ffmpeg = tool
+        }
+        var chdman: URL?
+        if makeCHD {
+            guard let tool = Bundle.main.url(forAuxiliaryExecutable: "chdman") ??
+                choose("Choose the chdman executable from your MAME tools installation.") else { return }
+            chdman = tool
+        }
+        guard let parent = choose("Choose a destination folder for the converted disc.", directory: true) else { return }
+        let sourceFolder = trackFolder
+        let tools = (ffmpeg, chdman)
+        toolBusy = true
+        toolError = nil
+        convertedFolder = nil
+        Task {
+            defer { toolBusy = false }
+            do {
+                convertedFolder = try await Task.detached(priority: .utility) {
+                    let scoped = sourceFolder?.startAccessingSecurityScopedResource() ?? false
+                    defer { if scoped { sourceFolder?.stopAccessingSecurityScopedResource() } }
+                    return try CueConversion.export(cue: report.file, to: parent, ffmpeg: tools.0, chdman: tools.1)
+                }.value
+            } catch {
+                toolError = error.localizedDescription
+            }
         }
     }
 
@@ -720,7 +804,7 @@ struct ContentView: View {
 
     private func batchSheet(_ batch: [PlayStationTools.BatchRecord]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("PlayStation Library Scan").font(.headline)
+            Text("Console Disc Library Scan").font(.headline)
             Text("\(batch.count) entries · \(batch.filter(\.bootVerified).count) verified boot entries")
                 .font(.subheadline)
             List(batch, id: \.path) { entry in
@@ -737,7 +821,7 @@ struct ContentView: View {
                 Spacer()
                 Button("Close") { self.batch = nil }
                 Button("Export CSV…") {
-                    guard let url = exportDestination("PlayStation Library.csv") else { return }
+                    guard let url = exportDestination("Console Disc Library.csv") else { return }
                     do {
                         try PlayStationTools.batchCSV(batch).write(to: url, atomically: true, encoding: .utf8)
                     } catch {
@@ -746,7 +830,7 @@ struct ContentView: View {
                     }
                 }
                 Button("Export JSON…") {
-                    guard let url = exportDestination("PlayStation Library.json") else { return }
+                    guard let url = exportDestination("Console Disc Library.json") else { return }
                     do {
                         let encoder = JSONEncoder()
                         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -764,46 +848,57 @@ struct ContentView: View {
     private func playStationReportView(_ report: PlayStationReport) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Label(report.bootValid ? "PlayStation boot entry verified" :
-                        (report.members.isEmpty ? "Boot entry unverified" : "Disc playlist"),
-                      systemImage: report.bootValid ? "checkmark.seal.fill" : "exclamationmark.triangle")
+                Label(report.saturn != nil ? "Sega Saturn boot header detected" :
+                        (report.bootValid ? "PlayStation boot entry verified" :
+                            (report.members.isEmpty ? "Boot entry unverified" : "Disc playlist")),
+                      systemImage: report.bootValid || report.saturn != nil ? "checkmark.seal.fill" : "exclamationmark.triangle")
                     .font(.headline)
-                    .foregroundStyle(report.bootValid ? .green : .orange)
+                    .foregroundStyle(report.bootValid || report.saturn != nil ? .green : .orange)
                 GroupBox("Disc identity") {
                     VStack(spacing: 7) {
                         infoRow("Image", report.file.lastPathComponent)
                         infoRow("Format", report.format)
                         infoRow("Size", ByteCountFormatter.string(fromByteCount: Int64(report.size), countStyle: .file))
-                        infoRow("Serial", report.serial ?? "Unknown")
-                        infoRow("Region", report.region)
-                        ForEach(report.regions.keys.sorted(), id: \.self) { key in
-                            infoRow(key, report.regions[key] ?? "")
-                        }
-                        infoRow("Region-matched BIOS", report.bios)
-                        if report.serial == "SLES-01135" {
-                            Toggle("Use Alundra Recompiled firmware profile", isOn: $alundraProfile)
-                            if alundraProfile {
-                                infoRow("Required firmware", "SCPH-5552 · exact SHA-256 match")
+                        if let saturn = report.saturn {
+                            infoRow("Console", "Sega Saturn")
+                            infoRow("Title", saturn.title)
+                            infoRow("Product code", saturn.productCode)
+                            infoRow("Version", saturn.version)
+                            infoRow("Release date (YYYYMMDD)", saturn.releaseDate)
+                            infoRow("Disc", saturn.discNumber)
+                            infoRow("Region", report.region)
+                        } else if mode == .playStation {
+                            infoRow("Serial", report.serial ?? "Unknown")
+                            infoRow("Region", report.region)
+                            ForEach(report.regions.keys.sorted(), id: \.self) { key in
+                                infoRow(key, report.regions[key] ?? "")
                             }
-                        }
-                        Button("Scan BIOS Folder…") { scanBIOS() }.disabled(toolBusy)
-                        if let biosMatches {
-                            let matches = alundraProfile
-                                ? biosMatches.filter { $0.sha256 == PlayStationTools.alundraBIOS }
-                                : biosMatches.filter { $0.region == report.region }
-                            if matches.isEmpty {
-                                Text("No matching known BIOS in the selected folder.").font(.caption)
-                            } else {
-                                ForEach(matches) { match in
-                                    infoRow(match.model, match.file.lastPathComponent)
+                            infoRow("Region-matched BIOS", report.bios)
+                            if report.serial == "SLES-01135" {
+                                Toggle("Use Alundra Recompiled firmware profile", isOn: $alundraProfile)
+                                if alundraProfile {
+                                    infoRow("Required firmware", "SCPH-5552 · exact SHA-256 match")
                                 }
                             }
+                            Button("Scan BIOS Folder…") { scanBIOS() }.disabled(toolBusy)
+                            if let biosMatches {
+                                let matches = alundraProfile
+                                    ? biosMatches.filter { $0.sha256 == PlayStationTools.alundraBIOS }
+                                    : biosMatches.filter { $0.region == report.region }
+                                if matches.isEmpty {
+                                    Text("No matching known BIOS in the selected folder.").font(.caption)
+                                } else {
+                                    ForEach(matches) { match in
+                                        infoRow(match.model, match.file.lastPathComponent)
+                                    }
+                                }
+                            }
+                            infoRow("ISO 9660 volume", report.volume ?? "Unavailable")
+                            infoRow("Boot path", report.bootPath ?? "Unavailable")
+                            infoRow("SBI companion", report.hasSBI ? "Present" : "Not found or inaccessible")
+                            if report.hasSUB { infoRow("SUB companion", "Present") }
+                            if let details = report.bootDetails { infoRow("PS-X EXE", details) }
                         }
-                        infoRow("ISO 9660 volume", report.volume ?? "Unavailable")
-                        infoRow("Boot path", report.bootPath ?? "Unavailable")
-                        infoRow("SBI companion", report.hasSBI ? "Present" : "Not found or inaccessible")
-                        if report.hasSUB { infoRow("SUB companion", "Present") }
-                        if let details = report.bootDetails { infoRow("PS-X EXE", details) }
                     }
                     .textSelection(.enabled)
                     .padding(6)
@@ -840,6 +935,14 @@ struct ContentView: View {
                             }
                             if report.format == "CUE", report.warnings.contains(where: { $0.hasPrefix("Missing or unreadable track file:") }) {
                                 Button("Preview CUE Repair…") { previewRepair(for: report) }.disabled(toolBusy)
+                            }
+                            if report.format == "CUE" && !report.tracks.isEmpty {
+                                if report.tracks.contains(where: { $0.cueFileType == "MP3" }) {
+                                    Button("Convert MP3 Tracks to WAV…") { convertCue(report, makeCHD: false) }
+                                        .disabled(toolBusy)
+                                }
+                                Button("Export Verified CHD…") { convertCue(report, makeCHD: true) }
+                                    .disabled(toolBusy)
                             }
                             if ["CUE", "CCD", "TOC", "GDI"].contains(report.format) {
                                 Button("Grant Track Folder Access…") { grantTrackFolder(for: report.file) }

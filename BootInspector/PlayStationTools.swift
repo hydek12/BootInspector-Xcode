@@ -176,8 +176,9 @@ nonisolated enum PlayStationTools {
                 if ["CUE", "CCD"].contains(report.format) {
                     backing.formUnion(report.tracks.map { $0.file.standardizedFileURL })
                 }
-                return BatchRecord(path: path, format: report.format, serial: report.serial, region: report.region,
-                    bootVerified: report.bootValid, tracks: report.tracks.count, notes: report.warnings)
+                let notes = report.saturn == nil ? report.warnings : ["Sega Saturn boot header detected."] + report.warnings
+                return BatchRecord(path: path, format: report.format, serial: report.saturn?.productCode ?? report.serial,
+                    region: report.region, bootVerified: report.bootValid, tracks: report.tracks.count, notes: notes)
             } catch {
                 return BatchRecord(path: path, format: file.pathExtension.uppercased(), serial: nil, region: "Unknown",
                     bootVerified: false, tracks: 0, notes: [error.localizedDescription])

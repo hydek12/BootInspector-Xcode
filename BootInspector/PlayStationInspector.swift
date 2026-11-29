@@ -6,6 +6,7 @@ nonisolated struct PlayStationTrack: Identifiable, Sendable {
     let type: String
     let file: URL
     let sectorBytes: Int?
+    var cueFileType: String?
     var index00: Int?
     var index01: Int?
     var pregap = 0
@@ -20,6 +21,7 @@ nonisolated struct PlayStationReport: Sendable {
     var format: String
     var size = 0
     var tracks: [PlayStationTrack] = []
+    var saturn: SaturnBootHeader?
     var volume: String?
     var serial: String?
     var bootPath: String?
@@ -33,10 +35,11 @@ nonisolated struct PlayStationReport: Sendable {
     var members: [URL] = []
 
     var canUseCHDTool: Bool {
-        ["CHD", "TOC", "NRG", "GDI"].contains(format) && !bootValid
+        ["CHD", "TOC", "NRG", "GDI"].contains(format) && !bootValid && saturn == nil
     }
 
     var region: String {
+        if let saturn { return saturn.regions.joined(separator: ", ") }
         let values = Set(regions.values)
         return values.count > 1 ? "Conflicting evidence" : values.first ?? "Unknown"
     }
@@ -106,19 +109,24 @@ nonisolated enum PlayStationInspector {
             var detected: String?
             for mode in ["MODE1/2048", "MODE2/2352", "MODE1/2352", "MODE2/2448", "MODE1/2448", "MODE2/2336"] {
                 let track = PlayStationTrack(id: 1, type: mode, file: url, sectorBytes: sectorSizes[mode], index01: 0)
-                if try volumeDescriptor(handle, track: track, fileSize: size) != nil {
+                if try SaturnBootHeader(sector(handle, track: track, block: 0)) != nil ||
+                    volumeDescriptor(handle, track: track, fileSize: size) != nil {
                     detected = mode
                     break
                 }
             }
-            guard let detected else { throw InspectionError("No supported ISO 9660 data track was found.") }
+            guard let detected else { throw InspectionError("No supported disc data track was found.") }
             report.tracks = [PlayStationTrack(id: 1, type: detected, file: url, sectorBytes: sectorSizes[detected], index01: 0)]
             report.warnings.append("Standalone image. Additional tracks and pregaps require a disc descriptor.")
         }
         try measureTracks(report: &report)
-        for track in report.tracks where track.type.hasPrefix("MODE") && (track.frames ?? 0) > 16 {
+        for track in report.tracks where track.type.hasPrefix("MODE") && (track.frames ?? 0) > 0 {
             let handle = try FileHandle(forReadingFrom: track.file)
             defer { try? handle.close() }
+            if let saturn = try SaturnBootHeader(sector(handle, track: track, block: 0)) {
+                report.saturn = saturn
+                return report
+            }
             guard let descriptor = try volumeDescriptor(handle, track: track, fileSize: handle.seekToEnd()) else { continue }
             try inspectFilesystem(track: track, descriptor: descriptor, report: &report) {
                 try sector(handle, track: track, block: $0)
@@ -140,6 +148,7 @@ nonisolated enum PlayStationInspector {
         let decoded = try inspect(image)
         var report = container
         report.size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        report.saturn = decoded.saturn
         report.volume = decoded.volume
         report.serial = decoded.serial
         report.bootPath = decoded.bootPath
@@ -166,7 +175,7 @@ nonisolated enum PlayStationInspector {
         return nil
     }
 
-    private static func readDescriptor(_ url: URL) throws -> String {
+    static func readDescriptor(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: 1_048_576) ?? Data()
@@ -247,7 +256,10 @@ nonisolated enum PlayStationInspector {
                 }
                 let type = fields[1].uppercased()
                 report.tracks.append(PlayStationTrack(id: id, type: type, file: backing,
-                    sectorBytes: fileType == "BINARY" ? sectorSizes[type] : nil))
+                    sectorBytes: fileType == "BINARY" ? sectorSizes[type] : nil, cueFileType: fileType))
+                if fileType == "MP3" {
+                    report.warnings.append("Track \(id) uses MP3 audio. Convert the CUE to WAV for Beetle Saturn or chdman.")
+                }
             case "INDEX", "PREGAP":
                 guard let i = report.tracks.indices.last, let time = fields.last, let frame = cueFrame(time) else {
                     throw InspectionError("Invalid CUE timing: \(line)")
@@ -287,7 +299,7 @@ nonisolated enum PlayStationInspector {
             guard let size = fileSizes[track.file], let stride = track.sectorBytes,
                   let begin = track.index01, begin >= 0, (track.index00 ?? begin) >= 0,
                   (track.index00 ?? begin) <= begin else {
-                if !unreadable.contains(track.file) { report.warnings.append("Unsupported sector layout or missing INDEX 01 on track \(track.id).") }
+                if !unreadable.contains(track.file), track.cueFileType != "MP3", track.cueFileType != "WAVE" { report.warnings.append("Unsupported sector layout or missing INDEX 01 on track \(track.id).") }
                 discFrame = nil
                 continue
             }
@@ -496,7 +508,7 @@ nonisolated enum PlayStationInspector {
             report.warnings.append("This CHD has no supported CD track records.")
             return
         }
-        let fallback = "CHD track metadata only. Use chdman or open the equivalent CUE/BIN to inspect the boot executable and region."
+        let fallback = "CHD track metadata only. Use chdman or open the equivalent CUE/BIN to inspect the boot header and region."
         guard let library, FileManager.default.fileExists(atPath: library.path) else {
             report.warnings.append(fallback)
             return
@@ -511,6 +523,10 @@ nonisolated enum PlayStationInspector {
                 guard let first = dataStarts[track.id], let frames = track.frames else { continue }
                 let readSector = { (block: Int) throws -> Data in
                     try reader.sector(frame: first + block, payloadOffset: payloadOffset(track.type))
+                }
+                if let saturn = try SaturnBootHeader(readSector(0)) {
+                    report.saturn = saturn
+                    return
                 }
                 guard let descriptor = try volumeDescriptor(frames: frames, readSector: readSector) else { continue }
                 try inspectFilesystem(track: track, descriptor: descriptor, report: &report, readSector: readSector)
@@ -555,6 +571,7 @@ nonisolated enum PlayStationInspector {
         try runCHDTool(tool, arguments: ["extractcd", "-i", input.path, "-o", cue.path,
                                          "-ob", work.appendingPathComponent("track%t.bin").path, "-sb"], in: work)
         let extracted = try inspect(cue)
+        container.saturn = extracted.saturn
         container.volume = extracted.volume
         container.serial = extracted.serial
         container.bootPath = extracted.bootPath
@@ -567,31 +584,41 @@ nonisolated enum PlayStationInspector {
         return container
     }
 
-    private static func runCHDTool(_ tool: URL, arguments: [String], in directory: URL) throws {
+    static func runCHDTool(_ tool: URL, arguments: [String], in directory: URL) throws {
+        try runDiscTool(tool, arguments: arguments, in: directory, timeout: 180)
+    }
+
+    static func runDiscTool(_ tool: URL, arguments: [String], in directory: URL, timeout: TimeInterval) throws {
         let command = Process()
         command.executableURL = tool
         command.arguments = arguments
-        let logURL = directory.appendingPathComponent("chdman.log")
+        command.currentDirectoryURL = directory
+        let logURL = directory.appendingPathComponent(".disc-tool.log")
+        defer { try? FileManager.default.removeItem(at: logURL) }
         try Data().write(to: logURL)
         let log = try FileHandle(forUpdating: logURL)
         defer { try? log.close() }
         command.standardOutput = log
         command.standardError = log
-        try command.run()
-        let deadline = ProcessInfo.processInfo.systemUptime + 180
+        do {
+            try command.run()
+        } catch {
+            throw InspectionError("Could not launch \(tool.lastPathComponent). If the app sandbox blocks this tool, use a build with the tool bundled. \(error.localizedDescription)")
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while command.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
             Thread.sleep(forTimeInterval: 0.1)
         }
         if command.isRunning {
             command.terminate()
-            throw InspectionError("chdman timed out while reading the disc.")
+            throw InspectionError("\(tool.lastPathComponent) timed out.")
         }
         command.waitUntilExit()
         guard command.terminationStatus == 0 else {
             let size = try log.seekToEnd()
             try log.seek(toOffset: size > 1024 ? size - 1024 : 0)
             let detail = String(decoding: try log.read(upToCount: 1024) ?? Data(), as: UTF8.self)
-            throw InspectionError("chdman could not read this disc. \(detail)")
+            throw InspectionError("\(tool.lastPathComponent) failed. \(detail)")
         }
     }
 
