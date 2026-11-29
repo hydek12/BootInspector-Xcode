@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 nonisolated struct MacInstallerCatalog: Identifiable {
     struct Entry: Identifiable {
@@ -138,6 +139,8 @@ struct MacInstallerCatalogView: View {
             error = nil
             exportStatus = nil
         }
+        .onAppear { MacInstallerExportSession.shared.dismissCatalog = { dismiss() } }
+        .onDisappear { MacInstallerExportSession.shared.dismissCatalog = nil }
         .interactiveDismissDisabled(exporting)
         .padding()
         .frame(minWidth: 640, minHeight: 400)
@@ -150,10 +153,13 @@ struct MacInstallerCatalogView: View {
         exporting = true
         error = nil
         exportStatus = nil
-        Task {
+        let session = MacInstallerExportSession.shared
+        session.task = Task {
             var scratch: URL?
             var mount: MacInstallerMount?
+            var installerScope: URL?
             defer {
+                installerScope?.stopAccessingSecurityScopedResource()
                 var canRemoveScratch = true
                 if let mount {
                     do { try mount.eject() }
@@ -165,6 +171,7 @@ struct MacInstallerCatalogView: View {
                 }
                 if canRemoveScratch, let scratch { try? FileManager.default.removeItem(at: scratch) }
                 exporting = false
+                session.task = nil
             }
             do {
                 let prepared: URL?
@@ -185,6 +192,8 @@ struct MacInstallerCatalogView: View {
                         exportStatus = "Mounting the HFS+ installer read-only…"
                         let currentMount = try await MacInstallerMount.open(input.image, expectedName: input.volumeName)
                         mount = currentMount
+                        currentMount.remember(scratch: work)
+                        try Task.checkCancellation()
                         let folder = currentMount.installerFolder
                         do {
                             _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
@@ -196,15 +205,21 @@ struct MacInstallerCatalogView: View {
                             let picker = NSOpenPanel()
                             picker.canChooseFiles = false
                             picker.canChooseDirectories = true
-                            picker.directoryURL = currentMount.volume
+                            picker.directoryURL = folder
                             picker.title = "Allow Access to Installer Files"
-                            picker.prompt = "Use Software Installers"
-                            picker.message = "BootInspector mounted this installer read-only. Select its Software Installers folder to continue."
-                            guard let selectedFolder = await choose(picker) else { exportStatus = "Export canceled."; return }
-                            guard selectedFolder.standardizedFileURL.path == folder.standardizedFileURL.path else {
-                                throw MacInstallerOpticalImage.Failure.wrongMountedFolder
+                            picker.prompt = "Allow and Continue"
+                            picker.message = "Click Allow and Continue in Software Installers, or select the temporary installer volume itself."
+                            while true {
+                                guard let grant = await session.choose(picker) else { exportStatus = "Export canceled."; return }
+                                if let selectedFolder = currentMount.installerFolder(granted: grant) {
+                                    if grant.startAccessingSecurityScopedResource() { installerScope = grant }
+                                    _ = try FileManager.default.contentsOfDirectory(atPath: selectedFolder.path)
+                                    mountedInstaller = selectedFolder
+                                    break
+                                }
+                                picker.directoryURL = folder
+                                picker.message = "That folder is outside the temporary installer volume. Choose Software Installers or the temporary volume."
                             }
-                            mountedInstaller = selectedFolder
                         }
                     }
                 } else {
@@ -215,10 +230,16 @@ struct MacInstallerCatalogView: View {
                 if optical {
                     exportStatus = "Choose a bootable donor image."
                     let picker = NSOpenPanel()
+                    picker.canChooseFiles = true
+                    picker.canChooseDirectories = false
+                    picker.allowedContentTypes = [.item]
                     picker.title = "Choose Bootable Donor Image"
                     picker.prompt = "Use Donor Image"
-                    picker.message = "Choose a classic HFS optical image that already boots in your target Mac emulator."
-                    guard let url = await choose(picker) else { exportStatus = "Export canceled."; return }
+                    picker.message = "Select the original optical image file, such as a .toast, .iso, or .cdr. If it’s on an external drive, open that drive in the sidebar."
+                    if let path = UserDefaults.standard.string(forKey: "lastOpticalDonorDirectory") {
+                        picker.directoryURL = URL(fileURLWithPath: path, isDirectory: true)
+                    }
+                    guard let url = await session.choose(picker) else { exportStatus = "Export canceled."; return }
                     donor = url
                 } else {
                     donor = nil
@@ -233,11 +254,11 @@ struct MacInstallerCatalogView: View {
                 panel.prompt = "Export Here"
                 panel.message = donor.map { "Donor selected: \($0.lastPathComponent). Choose a folder to save the new optical image." }
                     ?? "Choose a folder to save the prepared installer media."
-                guard let destination = await choose(panel) else { exportStatus = "Export canceled."; return }
+                guard let destination = await session.choose(panel) else { exportStatus = "Export canceled."; return }
 
                 exportStatus = optical ? "Building the optical image…" : "Preparing installer media…"
                 let mounted = mountedInstaller
-                let output = try await Task.detached {
+                let worker = Task.detached {
                     let sourceScope = root.startAccessingSecurityScopedResource()
                     let targetScope = destination.startAccessingSecurityScopedResource()
                     defer {
@@ -246,23 +267,23 @@ struct MacInstallerCatalogView: View {
                     }
                     return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor,
                                                              mountedInstaller: mounted, preparedInstaller: prepared)
-                }.value
+                }
+                let output = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                if let donor {
+                    UserDefaults.standard.set(donor.deletingLastPathComponent().path, forKey: "lastOpticalDonorDirectory")
+                }
                 exportStatus = "Exported \(output.lastPathComponent)."
                 NSWorkspace.shared.activateFileViewerSelecting([output])
+            } catch is CancellationError {
+                exportStatus = "Export canceled."
             } catch {
                 exportStatus = nil
                 let subject = selected.count == 1 ? selected.first.map { "\($0.release) · \($0.language)" } : nil
                 let message = error.localizedDescription
                 self.error = subject.map { "Couldn’t export \($0). \(message)" } ?? message
 
-            }
-        }
-    }
-
-    private func choose(_ panel: NSOpenPanel) async -> URL? {
-        await withCheckedContinuation { continuation in
-            panel.begin { response in
-                continuation.resume(returning: response == .OK ? panel.url : nil)
             }
         }
     }

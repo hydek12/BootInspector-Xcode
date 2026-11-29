@@ -15,6 +15,17 @@ struct BootInspectorApp: App {
         Window("BootInspector", id: "inspector") {
             ContentView()
         }
+        .commands {
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit BootInspector") {
+                    Task { @MainActor in
+                        await MacInstallerExportSession.shared.finishBeforeQuit()
+                        NSApp.terminate(nil)
+                    }
+                }
+                .keyboardShortcut("q")
+            }
+        }
     }
 }
 
@@ -39,6 +50,7 @@ private final class InstanceDelegate: NSObject, NSApplicationDelegate {
             }
             if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
                 instanceLock = descriptor
+                MacInstallerMount.recoverInterruptedExport()
                 return
             }
             let error = errno
@@ -61,8 +73,10 @@ private final class InstanceDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard instanceLock >= 0, AnthologyMounts.shared.isMounting else { return .terminateNow }
+        guard instanceLock >= 0,
+              AnthologyMounts.shared.isMounting || MacInstallerExportSession.shared.task != nil else { return .terminateNow }
         Task {
+            await MacInstallerExportSession.shared.finishBeforeQuit()
             await AnthologyMounts.shared.finishPendingMount()
             sender.reply(toApplicationShouldTerminate: true)
         }

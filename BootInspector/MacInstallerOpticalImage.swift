@@ -103,6 +103,7 @@ nonisolated enum MacInstallerOpticalImage {
             let result = String(decoding: messages.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             process.waitUntilExit()
+            try Task.checkCancellation()
             guard process.terminationStatus == 0, let folder = UInt32(result), folder >= 16 else {
                 if result.localizedCaseInsensitiveContains("volume full") || result.localizedCaseInsensitiveContains("disk full") {
                     throw MacHybridImage.Failure("The donor’s HFS volume ran out of space. Choose a bootable donor with more free space, or use the Software Installers folder for an HFS+ volume.")
