@@ -1,5 +1,50 @@
 # BootInspector
 
-BootInspector inspects classic Mac OS, PlayStation, and Sega Saturn disc images on macOS.
+BootInspector is a macOS app for inspecting classic Mac OS, PlayStation, and Sega Saturn disc images. It can also prepare Anthology installer media, repair supported disc layouts, and convert supported CUE sets to CHD.
 
-See the [BootInspector README](BootInspector/README.md) for the full feature list, supported formats, build instructions, and the CUE/WAV and CHD workflows.
+## Inspect a disc or scan a library
+
+1. Choose **Mac OS**, **PlayStation**, or **Sega Saturn** under **Disc type**. Each mode shows checks for that platform.
+2. Drop an image onto the window or click **Open Image…**. For a CUE set, select the `.cue` and keep its referenced tracks together. Use **Grant Track Folder Access…** if BootInspector can open the CUE but cannot read its tracks.
+3. Read the status banner and the individual checks. These are checks on the image and its metadata. To confirm startup or gameplay, boot the image in the target emulator.
+4. To check a folder of images, choose **Scan Library…** and select the folder. Export the scan results as CSV or JSON from the results window.
+
+### Classic Mac OS
+
+Check the Apple Partition Map, HFS or HFS+ volumes, and startup folder details. A Mac filesystem can be readable even when BootInspector cannot verify a startup path for the target Mac. When **Preview Blessing Repair** is available, review the proposed startup folder and use **Save Repaired Image…** to write a copy. For supported ISO 9660/UDF bridge discs, **Build Bootable Hybrid Copy…** is a separate workflow for adding a donor startup volume to a copy of the disc. See the [hybrid copy instructions](BootInspector/README.md#build-a-bootable-hybrid-copy).
+
+### PlayStation and Sega Saturn
+
+Use **PlayStation** for PlayStation boot metadata and **Sega Saturn** for Saturn boot metadata. For PlayStation, use **Catalogs** to load a local DuckStation GameDB or Redump DAT for identification and comparison. An SBI sidecar can pass the structural check without establishing that it matches the original disc. See the [PlayStation catalog and LibCrypt guide](BootInspector/README.md#playstation-catalogs-and-libcrypt).
+
+For a supported CUE with MP3 tracks, use **Convert MP3 Tracks to WAV…** to create a new CUE and WAV set, or **Export Verified CHD…** to create a CHD. Keep the source CUE and tracks. CHD verification checks the exported file before you try it in an emulator. See the [conversion guide](BootInspector/README.md#convert-cue-audio-or-export-a-chd).
+
+## Export an installer from Mac OS Anthology
+
+1. Open the Anthology image in **Mac OS** mode. BootInspector attempts to mount the recognized image automatically. If needed, click **Mount Disc Image** to retry.
+2. Click **Browse Anthology Installers…**. If macOS requires folder access, use **Grant Installer Folder Access…** and select the mounted disc's **Releases** folder.
+3. Expand a release and select its language. Choose an export option based on how you want to use the media.
+
+| Export option | Use it for |
+| --- | --- |
+| **Prepare Installer Media** | Extract one or more selections for use in an emulator. Use this for floppy sets and standalone update releases. A prepared `.img` may need to be attached as a floppy or disk rather than as a bootable CD. |
+| **Build Bootable Optical Image** | Build a bootable ISO for one eligible installer volume. The export uses a compatible bootable donor image to supply the startup system. |
+
+For optical export, follow the prompts to grant access to the installer files if required, choose the donor image, and then choose the output folder. Attach the resulting **Bootable Optical.iso** to UTM's CD/DVD drive. After startup, open the selected release and language in **Choose Mac OS Version**, then launch the installer. For the Anthology's **7.6.1 International** selection, open the **Installer** application inside **Mac OS 7.6**.
+
+### Choose a donor image
+
+A donor is a separate optical image whose startup system boots the exported copy. Use an image that boots your target emulated Mac and that BootInspector recognizes as a classic HFS optical disc with an **Apple Partition Map**. The **System 7.5.3 `.toast`** beginning with `96073-016A-U-Macintosh-System-7-5-Version-7-5-3` was verified as a donor for the **7.6.1 International** export in a UTM Quadra 800.
+
+If BootInspector asks for a boot-tested classic HFS optical donor, inspect the donor itself in **Mac OS** mode and check its partition map and HFS volume. A standalone HFS image, such as the tested **Mac OS 8.1.cdr** without a partition map, does not qualify for this workflow. Renaming its extension does not change its disc layout.
+
+### Include optional updates
+
+On builds that offer **Export → Include Updates from This Installer**, the option is off by default. Turn it on after selecting a release and language. It includes recognized updater files or folders already inside that selection. For example, **7.6.1 International** contains the full Mac OS 7.6 installer and the 7.6.1 updater.
+
+In the exported disc, look under **System Folder → Startup Items → Choose Mac OS Version → Updates**. The **Updates** folder appears only when the selected media contains an updater that the export identifies. To extract a separate release such as **7.5.5 Update**, select it in the catalog and choose **Prepare Installer Media**. Update-only entries cannot serve as the primary installer for optical export.
+
+## Reference
+
+- [Full feature list, supported formats, build instructions, and bundled tool licenses](BootInspector/README.md)
+- [Anthology startup chooser, prepared floppy sets, and UTM verification](docs/anthology-startup-menu.md)
