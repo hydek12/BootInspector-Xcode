@@ -124,9 +124,15 @@ nonisolated enum ClassicInstallerMedia {
 }
 
 extension ClassicInstallerMedia {
-    static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL) throws -> URL {
+    static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL,
+                        opticalDonor: URL? = nil) throws -> URL {
         let fm = FileManager.default
-        let output = destination.appendingPathComponent("Anthology Installer Media", isDirectory: true)
+        let single = entries.count == 1 ? entries.first : nil
+        if opticalDonor != nil, single?.media.count != 1 {
+            throw MacHybridImage.Failure("Choose one installer with a single classic HFS volume for optical export.")
+        }
+        let title = single.map(mediaTitle) ?? "Anthology Installer Media"
+        let output = destination.appendingPathComponent(title, isDirectory: true)
         if fm.fileExists(atPath: output.path) {
             throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: output])
         }
@@ -142,13 +148,25 @@ extension ClassicInstallerMedia {
             manifest += "\(entry.release)\t\(entry.language)\t\(relative)\n"
             for source in entry.media {
                 let suffix = String(source.path.dropFirst(entry.folder.path.count + 1))
-                let target = folder.appendingPathComponent(suffix)
+                let relativeFile = folder.appendingPathComponent(suffix)
+                let stem = entry.media.count == 1 ? mediaTitle(entry)
+                    : "\(mediaTitle(entry)) - \(source.deletingPathExtension().lastPathComponent)"
+                let basename = source.pathExtension.isEmpty ? stem : "\(stem).\(source.pathExtension)"
+                let target = relativeFile.deletingLastPathComponent().appendingPathComponent(basename)
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let prepared: URL
                 do {
-                    try prepareImage(source, to: target)
+                    prepared = try prepareImage(source, to: target)
                 } catch let failure as Failure {
+                    guard opticalDonor == nil else { throw failure }
                     try fm.copyItem(at: source, to: target)
-                    warnings.append("\(relative)/\(suffix) — \(failure.localizedDescription) Original media was retained.")
+                    warnings.append("\(relative)/\(basename) — \(failure.localizedDescription) Original media was retained.")
+                    continue
+                }
+                if let opticalDonor {
+                    let iso = staging.appendingPathComponent("\(title) - Bootable Optical.iso")
+                    try MacInstallerOpticalImage.build(donor: opticalDonor, installer: prepared,
+                                                       release: entry.release, language: entry.language, destination: iso)
                 }
             }
         }
@@ -159,10 +177,17 @@ extension ClassicInstallerMedia {
             )
         }
         try fm.moveItem(at: staging, to: output)
+        if opticalDonor != nil { return output.appendingPathComponent("\(title) - Bootable Optical.iso") }
         return output
     }
 
-    private static func prepareImage(_ source: URL, to target: URL) throws {
+    private static func mediaTitle(_ entry: MacInstallerCatalog.Entry) -> String {
+        let classic = ["7.0", "7.1", "7.5"].contains { entry.release.hasPrefix($0) }
+        let release = classic ? "System \(entry.release)" : entry.release
+        return "\(release) - \(entry.language)"
+    }
+
+    private static func prepareImage(_ source: URL, to target: URL) throws -> URL {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         let size = try input.seekToEnd()
@@ -171,7 +196,7 @@ extension ClassicInstallerMedia {
         let raw = target.appendingPathExtension("raw")
         if size <= 2_000_000, let floppy = try rawFloppy(Data(contentsOf: source)) {
             try floppy.write(to: raw, options: .withoutOverwriting)
-            return
+            return raw
         }
         let alreadyRaw = size.isMultiple(of: 512) && signature.map {
             ["BD", "H+", "HX"].contains(String(decoding: $0, as: UTF8.self))
@@ -189,8 +214,9 @@ extension ClassicInstallerMedia {
                 try FileManager.default.removeItem(at: raw)
                 throw error
             }
-        } else {
-            try FileManager.default.copyItem(at: source, to: target)
+            return raw
         }
+        try FileManager.default.copyItem(at: source, to: target)
+        return target
     }
 }

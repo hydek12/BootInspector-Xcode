@@ -31,6 +31,12 @@ Single-volume classic HFS installers can be staged directly within the donor spa
 
 For a floppy set, choose the first install disk in a compatible emulator's floppy drive. When prompted, eject the current disk and insert the requested image in the same drive. For an HFS+ volume, attach the prepared raw image as a disk to a Mac guest that can read HFS+. BootInspector prepares the media and the instructions. It does not control the emulator's drive or automatically swap disks.
 
+## Prepare a single installer for UTM
+
+**Prepare Selected Media** names files by release and language. For multi-disk sets it also retains the disk's original name. A raw image can contain installer files and still lack a bootable CD layout. Use **Build Bootable Optical Copy** for a single classic HFS installer volume. Choose an existing optical image that boots the target Mac. BootInspector keeps the donor's startup system on a separate copy, stages the chosen installer on that same HFS volume, and names the result with the release and language. Attach the file ending **Bootable Optical.iso** to UTM's CD/DVD drive. At startup open the version and language and then launch the installer.
+
+Floppy sets and HFS+ installer volumes continue to use the prepared-media workflow. Optical export requires the separately executed classic HFS staging helper. Build it from the pinned hfsutils 3.2.6 archive with `sh scripts/bundle-classic-hfs-stager.sh APP HFSUTILS_SOURCE_TAR`. Include that exact source archive, the staging C source and build script, and the GPL notices alongside any distributed build that includes this helper.
+
 ## UTM verification
 
 A cold boot in the **classic mac OS boot test** Quadra 800 VM opened the chooser automatically. Both System 7.5.3 install documents reached their welcome and destination screens. Mac OS 8.1 reached its welcome screen. The VM used a read-only optical image and no installation was started. The original anthology's SHA-256 remained `9fb87983adad19bf0b31a259cb0dde086949b506a488ff5595f439fe1bcce182`.
