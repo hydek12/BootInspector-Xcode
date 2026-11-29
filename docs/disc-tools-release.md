@@ -37,3 +37,7 @@ The release includes actual source files under `Source/`, the Homebrew formulas,
 3. Extract chdman and the five dylibs from the audited Homebrew bottles or kegs indicated in `Source/Homebrew/`. Use the original filenames shown in `Source/Build/binary-provenance.txt`. Run `sh BootInspector/relocate-chdman-tools.sh /path/to/originals /path/to/new-relocated-directory`.
 4. Copy the relocated dylibs beside the app executable at `Contents/MacOS/` and the third-party notices to `Contents/Resources/ThirdPartyLicenses/`. Run the existing `BootInspector/bundle-disc-tools.sh` with the app, rebuilt FFmpeg, and relocated chdman. Re-verify the app signature after any bundle changes.
 5. Keep the complete `Source/` directory with the distributed app and generate fresh checksums for a rebuilt package.
+
+## Signed release verification pipeline
+
+Run `scripts/verify-signed-build.sh RELOCATED_CHDMAN_DIR FFMPEG OUTPUT_PARENT [SIGNING_IDENTITY]` with the audited inputs above, Xcode, and CMake on the path. The script builds and signs a Release test app, bundles libchdr and the helpers, and checks native boot and track hashes against a chdman-verified, extracted CD. It also checks a mixed-mode stored pregap and rejects a malformed metadata chain. After the tests pass, it builds a separate production app, signs and bundles it, verifies an extracted ZIP, and writes its SHA-256. Archive the corresponding source and notices before distributing the ZIP.
