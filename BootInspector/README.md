@@ -40,7 +40,8 @@ Use **Catalogs** to load a locally supplied DuckStation GameDB YAML or a Redump-
 | ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
 | M3U / M3U8 | Inspect local playlist members individually. |
 | MDS/MDF | Direct inspection for single-session version 1 CDs with one MDF file per track. Reports explicit track byte offsets, lengths, and pregaps, and reads supported data sectors for boot inspection. |
-| PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
+| PBP | Direct boot inspection for unencrypted single-disc PlayStation EBOOT images with raw or deflated blocks. |
+| CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
 
 ## Convert CUE audio or export a CHD
 
