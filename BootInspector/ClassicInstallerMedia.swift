@@ -60,7 +60,7 @@ nonisolated enum ClassicInstallerMedia {
         return nil
     }
 
-    static func writeNDIF(_ source: URL, map: Data, to output: FileHandle) throws {
+    static func writeNDIF(_ source: URL, map: Data, to output: FileHandle, headerOnly: Bool = false) throws {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         let sourceSize = try input.seekToEnd()
@@ -74,14 +74,19 @@ nonisolated enum ClassicInstallerMedia {
               try be(map, 128, 3) == 0,
               try be(map, 128 + (count - 1) * 12, 3) == blocks,
               map[128 + (count - 1) * 12 + 3] == 255 else { throw Failure.invalidImage }
+        let targetSize = headerOnly ? min(blocks * 512, 1536) : blocks * 512
+        var written = 0
         for index in 0..<(count - 1) {
+            if written == targetSize { break }
             let row = 128 + index * 12
             let sectors = try be(map, row + 12, 3) - be(map, row, 3)
             let kind = Int(map[row + 3])
             guard sectors > 0, sectors <= maximumChunk || kind == 0 else { throw Failure.invalidImage }
             let length = sectors * 512
+            let take = min(length, targetSize - written)
+            written += take
             if kind == 0 {
-                try output.seek(toOffset: output.offset() + UInt64(length))
+                try output.seek(toOffset: UInt64(written))
                 continue
             }
             guard kind == 2 || kind == 131 else { throw Failure.unsupportedChunk(kind) }
@@ -92,9 +97,10 @@ nonisolated enum ClassicInstallerMedia {
             guard let bytes = try input.read(upToCount: size), bytes.count == size else { throw Failure.invalidImage }
             let decoded = kind == 2 ? bytes : try adc(bytes, size: length)
             guard decoded.count == length else { throw Failure.invalidImage }
-            try output.write(contentsOf: decoded)
+            try output.write(contentsOf: decoded.prefix(take))
         }
-        try output.truncate(atOffset: UInt64(blocks * 512))
+        guard written == targetSize else { throw Failure.invalidImage }
+        try output.truncate(atOffset: UInt64(targetSize))
     }
 
     static func adc(_ input: Data, size: Int) throws -> Data {
@@ -124,6 +130,40 @@ nonisolated enum ClassicInstallerMedia {
 }
 
 extension ClassicInstallerMedia {
+    static func needsMountedInstaller(_ entry: MacInstallerCatalog.Entry, root: URL) throws -> Bool {
+        guard entry.media.count == 1, let source = entry.media.first else { return false }
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let size = try input.seekToEnd()
+        try input.seek(toOffset: 1024)
+        let rawHeader = try input.read(upToCount: 126) ?? Data()
+        if size.isMultiple(of: 512), rawHeader.count == 126 {
+            if isHFSPlusHeader(rawHeader) { return true }
+            if rawHeader.prefix(2).elementsEqual("BD".utf8) { return false }
+        }
+        guard let fork = try? Data(contentsOf: URL(fileURLWithPath: source.path + "/..namedfork/rsrc"),
+                                   options: .mappedIfSafe),
+              !fork.isEmpty, let map = try ndifMap(fork) else { return false }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ndif-header-\(UUID().uuidString)")
+        try Data().write(to: temp, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let handle = try FileHandle(forUpdating: temp)
+        defer { try? handle.close() }
+        try writeNDIF(source, map: map, to: handle, headerOnly: true)
+        try handle.seek(toOffset: 1024)
+        return isHFSPlusHeader(try handle.read(upToCount: 126) ?? Data())
+    }
+
+    static func isHFSPlusHeader(_ signature: Data) -> Bool {
+        ["H+", "HX"].contains {
+            signature.prefix(2).elementsEqual($0.utf8) ||
+                (signature.count >= 126 && signature.prefix(2).elementsEqual("BD".utf8)
+                 && signature[124..<126].elementsEqual($0.utf8))
+        }
+    }
+
     static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL,
                         opticalDonor: URL? = nil, mountedInstaller: URL? = nil) throws -> URL {
         let fm = FileManager.default
@@ -132,7 +172,8 @@ extension ClassicInstallerMedia {
             throw MacHybridImage.Failure("Choose one installer with a single classic HFS volume for optical export.")
         }
         let title = single.map(mediaTitle) ?? "Anthology Installer Media"
-        let output = destination.appendingPathComponent(title, isDirectory: true)
+        let folderName = opticalDonor == nil ? title : "\(title) - Optical Export"
+        let output = destination.appendingPathComponent(folderName, isDirectory: true)
         if fm.fileExists(atPath: output.path) {
             throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: output])
         }

@@ -41,4 +41,28 @@ struct ClassicInstallerMediaTests {
         #expect(try Data(contentsOf: prepared) == sample)
         #expect(try Data(contentsOf: source) == sample)
     }
+
+    @Test func readsOnlyTheNDIFHeaderForExportPreflight() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        var image = Data(repeating: 0, count: 4096)
+        image.replaceSubrange(1024..<1026, with: "H+".utf8)
+        let source = try fixture.write("source.img", image)
+        var map = Data(repeating: 0, count: 152)
+        map[1] = 12
+        map[71] = 8
+        map[75] = 8
+        map[127] = 2
+        map[131] = 2
+        map[137 + 1] = 16
+        map[142] = 8
+        map[143] = 255
+        let header = try fixture.write("header.bin", Data())
+        let handle = try FileHandle(forWritingTo: header)
+        try ClassicInstallerMedia.writeNDIF(source, map: map, to: handle, headerOnly: true)
+        try handle.close()
+        let bytes = try Data(contentsOf: header)
+        #expect(bytes.count == 1536)
+        #expect(ClassicInstallerMedia.isHFSPlusHeader(bytes.subdata(in: 1024..<1150)))
+    }
 }
