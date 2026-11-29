@@ -173,7 +173,7 @@ nonisolated enum PlayStationTools {
             let path = file.path.hasPrefix(root) ? String(file.path.dropFirst(root.count)) : file.lastPathComponent
             do {
                 let report = try PlayStationInspector.inspect(file)
-                if ["CUE", "CCD"].contains(report.format) {
+                if ["CUE", "CCD", "MDS"].contains(report.format) {
                     backing.formUnion(report.tracks.map { $0.file.standardizedFileURL })
                 }
                 let notes = report.saturn == nil ? report.warnings : ["Sega Saturn boot header detected."] + report.warnings

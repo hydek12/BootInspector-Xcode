@@ -5,7 +5,7 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 ## Quick start
 
 1. Build and run `BootInspector.xcodeproj` in Xcode using the **BootInspector** scheme.
-2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. Opening a CUE, CHD, CCD, ECM, or playlist switches to console disc inspection automatically. Recognized boot data selects PlayStation or Sega Saturn.
+2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. Opening a CUE, CHD, CCD, MDS, ECM, or playlist switches to console disc inspection automatically. Recognized boot data selects PlayStation or Sega Saturn.
 3. If companion files are unreadable, use **Grant Track Folder Access** to authorize their folder. For playlists, use **Grant Playlist Folder Access**.
 
 ## Feature list
@@ -31,7 +31,8 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 | TOC, NRG, GDI | Inspect by temporary conversion when the selected chdman supports the layout. |
 | ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
 | M3U / M3U8 | Inspect local playlist members individually. |
-| MDS, PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
+| MDS/MDF | Direct inspection for single-session version 1 CDs with one MDF file per track. Reports explicit track byte offsets, lengths, and pregaps, and reads supported data sectors for boot inspection. |
+| PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
 
 ## Convert CUE audio or export a CHD
 
