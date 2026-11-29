@@ -83,6 +83,7 @@ struct MacInstallerCatalogView: View {
     @State private var error: String?
     @State private var exporting = false
     @State private var needsMountedInstaller = false
+    @State private var exportStatus: String?
 
     private var releases: [String] {
         Array(Set(catalog.entries.map(\.release))).sorted {
@@ -114,6 +115,7 @@ struct MacInstallerCatalogView: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
+            if let exportStatus { Text(exportStatus).foregroundStyle(.secondary) }
             if needsMountedInstaller {
                 Button("Build from Mounted Installer…") { export(optical: true, useMountedInstaller: true) }
                     .disabled(exporting || selection.count != 1)
@@ -133,6 +135,7 @@ struct MacInstallerCatalogView: View {
         }
         .onChange(of: selection) {
             error = nil
+            exportStatus = nil
             needsMountedInstaller = false
         }
         .interactiveDismissDisabled(exporting)
@@ -141,59 +144,92 @@ struct MacInstallerCatalogView: View {
     }
 
     private func export(optical: Bool = false, useMountedInstaller: Bool = false) {
+        guard !exporting else { return }
         let selected = catalog.entries.filter { selection.contains($0.id) }
-        let mounted: URL?
-        if useMountedInstaller {
-            let picker = NSOpenPanel()
-            picker.canChooseFiles = false
-            picker.canChooseDirectories = true
-            picker.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
-            picker.prompt = "Choose Software Installers"
-            picker.message = "Choose the Software Installers folder on the mounted, read-only image for this selection."
-            guard picker.runModal() == .OK, let folder = picker.url else { return }
-            mounted = folder
-        } else {
-            mounted = nil
-        }
-        let donor: URL?
-        if optical {
-            let picker = NSOpenPanel()
-            picker.prompt = "Choose Donor"
-            picker.message = "Choose a classic HFS optical image that already boots in your target Mac emulator."
-            guard picker.runModal() == .OK, let url = picker.url else { return }
-            donor = url
-        } else {
-            donor = nil
-        }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.prompt = "Prepare Media"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
         let root = catalog.root
         exporting = true
         error = nil
+        exportStatus = nil
         Task {
             defer { exporting = false }
-            let result = await Task.detached {
-                let sourceScope = root.startAccessingSecurityScopedResource()
-                let targetScope = destination.startAccessingSecurityScopedResource()
-                defer {
-                    if sourceScope { root.stopAccessingSecurityScopedResource() }
-                    if targetScope { destination.stopAccessingSecurityScopedResource() }
+            do {
+                if optical, !useMountedInstaller, let entry = selected.first {
+                    exportStatus = "Checking the selected installer…"
+                    let needsMounted = try await Task.detached {
+                        try ClassicInstallerMedia.needsMountedInstaller(entry, root: root)
+                    }.value
+                    if needsMounted { throw MacInstallerOpticalImage.Failure.mountedInstallerRequired }
                 }
-                return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor, mountedInstaller: mounted)
-            }.result
-            switch result {
-            case .success(let output): NSWorkspace.shared.activateFileViewerSelecting([output])
-            case .failure(let failure):
+
+                let mounted: URL?
+                if useMountedInstaller {
+                    exportStatus = "Choose the mounted installer folder."
+                    let picker = NSOpenPanel()
+                    picker.canChooseFiles = false
+                    picker.canChooseDirectories = true
+                    picker.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+                    picker.title = "Choose Mounted Installer Folder"
+                    picker.prompt = "Use Software Installers"
+                    picker.message = "Choose the Software Installers folder on the mounted, read-only image for this selection."
+                    guard let folder = await choose(picker) else { exportStatus = "Export canceled."; return }
+                    mounted = folder
+                } else {
+                    mounted = nil
+                }
+
+                let donor: URL?
+                if optical {
+                    exportStatus = "Choose a bootable donor image."
+                    let picker = NSOpenPanel()
+                    picker.title = "Choose Bootable Donor Image"
+                    picker.prompt = "Use Donor Image"
+                    picker.message = "Choose a classic HFS optical image that already boots in your target Mac emulator."
+                    guard let url = await choose(picker) else { exportStatus = "Export canceled."; return }
+                    donor = url
+                } else {
+                    donor = nil
+                }
+
+                exportStatus = "Choose where to save the prepared media."
+                let panel = NSOpenPanel()
+                panel.title = "Choose Export Folder"
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                panel.prompt = "Export Here"
+                panel.message = donor.map { "Donor selected: \($0.lastPathComponent). Choose a folder to save the new optical image." }
+                    ?? "Choose a folder to save the prepared installer media."
+                guard let destination = await choose(panel) else { exportStatus = "Export canceled."; return }
+
+                exportStatus = optical ? "Building the optical image…" : "Preparing installer media…"
+                let output = try await Task.detached {
+                    let sourceScope = root.startAccessingSecurityScopedResource()
+                    let targetScope = destination.startAccessingSecurityScopedResource()
+                    defer {
+                        if sourceScope { root.stopAccessingSecurityScopedResource() }
+                        if targetScope { destination.stopAccessingSecurityScopedResource() }
+                    }
+                    return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor, mountedInstaller: mounted)
+                }.value
+                exportStatus = "Exported \(output.lastPathComponent)."
+                NSWorkspace.shared.activateFileViewerSelecting([output])
+            } catch {
+                exportStatus = nil
                 let subject = selected.count == 1 ? selected.first.map { "\($0.release) · \($0.language)" } : nil
-                let message = failure.localizedDescription
-                error = subject.map { "Couldn’t export \($0). \(message)" } ?? message
-                if let opticalFailure = failure as? MacInstallerOpticalImage.Failure,
+                let message = error.localizedDescription
+                self.error = subject.map { "Couldn’t export \($0). \(message)" } ?? message
+                if let opticalFailure = error as? MacInstallerOpticalImage.Failure,
                    case .mountedInstallerRequired = opticalFailure {
                     needsMountedInstaller = true
                 }
+            }
+        }
+    }
+
+    private func choose(_ panel: NSOpenPanel) async -> URL? {
+        await withCheckedContinuation { continuation in
+            panel.begin { response in
+                continuation.resume(returning: response == .OK ? panel.url : nil)
             }
         }
     }

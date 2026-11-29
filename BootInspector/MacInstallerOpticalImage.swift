@@ -66,10 +66,7 @@ nonisolated enum MacInstallerOpticalImage {
               let signature = try volume.read(upToCount: 126), signature.count == 126 else {
             throw MacHybridImage.Failure("The selected media is not a single Macintosh installer volume. Prepare it separately for its original media type.")
         }
-        let extended = ["H+", "HX"].contains {
-            signature.prefix(2).elementsEqual($0.utf8) ||
-                (signature.prefix(2).elementsEqual("BD".utf8) && signature[124..<126].elementsEqual($0.utf8))
-        }
+        let extended = ClassicInstallerMedia.isHFSPlusHeader(signature)
         let input: URL
         if extended {
             guard let mountedInstaller else { throw Failure.mountedInstallerRequired }
