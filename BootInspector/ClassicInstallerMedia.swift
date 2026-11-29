@@ -1,0 +1,196 @@
+import Foundation
+
+nonisolated enum ClassicInstallerMedia {
+    enum Failure: LocalizedError {
+        case invalidImage, unsupportedChunk(Int)
+        var errorDescription: String? {
+            switch self {
+            case .invalidImage: "Invalid classic Macintosh disk image."
+            case .unsupportedChunk(let kind): "Unsupported NDIF compression type \(kind)."
+            }
+        }
+    }
+
+    private static func be(_ bytes: Data, _ offset: Int, _ width: Int) throws -> Int {
+        guard offset >= 0, offset <= bytes.count - width else { throw Failure.invalidImage }
+        return bytes[offset..<(offset + width)].reduce(0) { ($0 << 8) | Int($1) }
+    }
+
+    static func rawFloppy(_ image: Data) throws -> Data? {
+        guard image.count >= 84, try be(image, 82, 2) == 0x0100, image[0] <= 63 else { return nil }
+        let size = try be(image, 64, 4)
+        guard [409_600, 819_200, 737_280, 1_474_560].contains(size) else { return nil }
+        let tags = try be(image, 68, 4)
+        guard image.count == 84 + size + tags else { throw Failure.invalidImage }
+        var checksum: UInt32 = 0
+        for offset in stride(from: 84, to: 84 + size, by: 2) {
+            checksum &+= UInt32(image[offset]) << 8 | UInt32(image[offset + 1])
+            checksum = (checksum >> 1) | (checksum << 31)
+        }
+        guard checksum == UInt32(try be(image, 72, 4)) else { throw Failure.invalidImage }
+        return image.subdata(in: 84..<(84 + size))
+    }
+
+    static func ndifMap(_ fork: Data) throws -> Data? {
+        let dataStart = try be(fork, 0, 4)
+        let mapStart = try be(fork, 4, 4)
+        let dataLength = try be(fork, 8, 4)
+        let mapLength = try be(fork, 12, 4)
+        guard dataStart + dataLength <= fork.count, mapStart + mapLength <= fork.count, mapLength >= 28 else {
+            throw Failure.invalidImage
+        }
+        let types = mapStart + (try be(fork, mapStart + 24, 2))
+        let count = (try be(fork, types, 2)) + 1
+        guard types + 2 + count * 8 <= mapStart + mapLength else { throw Failure.invalidImage }
+        for index in 0..<count {
+            let type = types + 2 + index * 8
+            guard fork[type..<(type + 4)].elementsEqual("bcem".utf8) else { continue }
+            let references = types + (try be(fork, type + 6, 2))
+            let resources = (try be(fork, type + 4, 2)) + 1
+            guard references + resources * 12 <= mapStart + mapLength else { throw Failure.invalidImage }
+            for index in 0..<resources {
+                let ref = references + index * 12
+                guard try be(fork, ref, 2) == 128 else { continue }
+                let location = dataStart + (try be(fork, ref + 5, 3))
+                let length = try be(fork, location, 4)
+                guard location + 4 + length <= dataStart + dataLength else { throw Failure.invalidImage }
+                return fork.subdata(in: (location + 4)..<(location + 4 + length))
+            }
+        }
+        return nil
+    }
+
+    static func writeNDIF(_ source: URL, map: Data, to output: FileHandle) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let sourceSize = try input.seekToEnd()
+        let blocks = try be(map, 68, 4)
+        let maximumChunk = try be(map, 72, 4)
+        let base = try be(map, 76, 4)
+        let count = try be(map, 124, 4)
+        guard [10, 11, 12].contains(try be(map, 0, 2)), try be(map, 84, 4) == 0,
+              count >= 2, count <= (map.count - 128) / 12, blocks > 0, blocks <= 4_194_304,
+              maximumChunk > 0, maximumChunk <= 65_536,
+              try be(map, 128, 3) == 0,
+              try be(map, 128 + (count - 1) * 12, 3) == blocks,
+              map[128 + (count - 1) * 12 + 3] == 255 else { throw Failure.invalidImage }
+        for index in 0..<(count - 1) {
+            let row = 128 + index * 12
+            let sectors = try be(map, row + 12, 3) - be(map, row, 3)
+            let kind = Int(map[row + 3])
+            guard sectors > 0, sectors <= maximumChunk || kind == 0 else { throw Failure.invalidImage }
+            let length = sectors * 512
+            if kind == 0 {
+                try output.seek(toOffset: output.offset() + UInt64(length))
+                continue
+            }
+            guard kind == 2 || kind == 131 else { throw Failure.unsupportedChunk(kind) }
+            let start = base + (try be(map, row + 4, 4))
+            let size = try be(map, row + 8, 4)
+            guard size > 0, size <= length * 2, UInt64(start + size) <= sourceSize else { throw Failure.invalidImage }
+            try input.seek(toOffset: UInt64(start))
+            guard let bytes = try input.read(upToCount: size), bytes.count == size else { throw Failure.invalidImage }
+            let decoded = kind == 2 ? bytes : try adc(bytes, size: length)
+            guard decoded.count == length else { throw Failure.invalidImage }
+            try output.write(contentsOf: decoded)
+        }
+        try output.truncate(atOffset: UInt64(blocks * 512))
+    }
+
+    static func adc(_ input: Data, size: Int) throws -> Data {
+        var decoded: [UInt8] = []
+        decoded.reserveCapacity(size)
+        var cursor = 0
+        while cursor < input.count {
+            let opcode = Int(input[cursor])
+            cursor += 1
+            if opcode & 128 != 0 {
+                let length = (opcode & 127) + 1
+                guard cursor + length <= input.count, decoded.count + length <= size else { throw Failure.invalidImage }
+                decoded.append(contentsOf: input[cursor..<(cursor + length)])
+                cursor += length
+            } else {
+                let wide = opcode & 64 != 0
+                let length = wide ? (opcode & 63) + 4 : (opcode >> 2) + 3
+                let distance = wide ? try be(input, cursor, 2) + 1 : (opcode & 3) * 256 + (try be(input, cursor, 1)) + 1
+                cursor += wide ? 2 : 1
+                guard distance <= decoded.count, decoded.count + length <= size else { throw Failure.invalidImage }
+                for _ in 0..<length { decoded.append(decoded[decoded.count - distance]) }
+            }
+        }
+        guard decoded.count == size else { throw Failure.invalidImage }
+        return Data(decoded)
+    }
+}
+
+extension ClassicInstallerMedia {
+    static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL) throws -> URL {
+        let fm = FileManager.default
+        let output = destination.appendingPathComponent("Anthology Installer Media", isDirectory: true)
+        if fm.fileExists(atPath: output.path) {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: output])
+        }
+        let staging = destination.appendingPathComponent(".anthology-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        var warnings: [String] = []
+        var manifest = "Release\tLanguage\tMedia folder\n"
+        for entry in entries {
+            let relative = "\(entry.release)/\(entry.folder.lastPathComponent)"
+            let folder = staging.appendingPathComponent(relative, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            manifest += "\(entry.release)\t\(entry.language)\t\(relative)\n"
+            for source in entry.media {
+                let suffix = String(source.path.dropFirst(entry.folder.path.count + 1))
+                let target = folder.appendingPathComponent(suffix)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do {
+                    try prepareImage(source, to: target)
+                } catch let failure as Failure {
+                    try fm.copyItem(at: source, to: target)
+                    warnings.append("\(relative)/\(suffix) — \(failure.localizedDescription) Original media was retained.")
+                }
+            }
+        }
+        try manifest.write(to: staging.appendingPathComponent("Installer Selection.tsv"), atomically: true, encoding: .utf8)
+        if !warnings.isEmpty {
+            try warnings.joined(separator: "\n").write(
+                to: staging.appendingPathComponent("Media Conversion Report.txt"), atomically: true, encoding: .utf8
+            )
+        }
+        try fm.moveItem(at: staging, to: output)
+        return output
+    }
+
+    private static func prepareImage(_ source: URL, to target: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let size = try input.seekToEnd()
+        try input.seek(toOffset: 1024)
+        let signature = try input.read(upToCount: 2)
+        let raw = target.appendingPathExtension("raw")
+        if size <= 2_000_000, let floppy = try rawFloppy(Data(contentsOf: source)) {
+            try floppy.write(to: raw, options: .withoutOverwriting)
+            return
+        }
+        let alreadyRaw = size.isMultiple(of: 512) && signature.map {
+            ["BD", "H+", "HX"].contains(String(decoding: $0, as: UTF8.self))
+        } == true
+        if !alreadyRaw,
+           let fork = try? Data(contentsOf: URL(fileURLWithPath: source.path + "/..namedfork/rsrc"),
+                                options: .mappedIfSafe),
+           !fork.isEmpty, let map = try ndifMap(fork) {
+            try Data().write(to: raw, options: .withoutOverwriting)
+            do {
+                let handle = try FileHandle(forWritingTo: raw)
+                defer { try? handle.close() }
+                try writeNDIF(source, map: map, to: handle)
+            } catch {
+                try FileManager.default.removeItem(at: raw)
+                throw error
+            }
+        } else {
+            try FileManager.default.copyItem(at: source, to: target)
+        }
+    }
+}

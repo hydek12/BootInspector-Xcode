@@ -55,6 +55,7 @@ nonisolated struct ImageReport {
     let hasApplePartitionMap: Bool
     let apmBlockStride: Int
     let hasISO9660: Bool
+    let hasUDF: Bool
     let isoVolumeID: String
     let partitions: [PartitionRecord]
     let verdictTitle: String
@@ -90,6 +91,7 @@ nonisolated struct DiskImageInspector {
             headerData.readASCII(at: $0 + 1, length: 5) == "CD001"
         }
         let hasISO = volumeOffset != nil
+        let hasUDF = (16..<32).contains { ["NSR02", "NSR03"].contains(headerData.readASCII(at: $0 * 2048 + 1, length: 5)) }
         let isoVolID = volumeOffset.map { headerData.readASCII(at: $0 + 40, length: 32) } ?? ""
 
         // 3. Detect Apple Partition Map ("PM" = 0x504D) at 512-byte or 2048-byte stride
@@ -186,6 +188,10 @@ nonisolated struct DiskImageInspector {
             isBootablePPC = false
             verdictTitle = "APPLE PARTITION MAP DETECTED"
             verdictDetail = "The map has no readable HFS or HFSX entry with verified PowerPC boot files."
+        } else if hasISO && hasUDF {
+            isBootablePPC = false
+            verdictTitle = "ISO 9660 / UDF DATA DISC"
+            verdictDetail = "The disc has no recognized Mac startup volume. A supported bridge disc can be rebuilt with a boot-tested classic Mac optical donor."
         } else if hasISO {
             isBootablePPC = false
             verdictTitle = "PC / ISO-9660 ONLY — NOT BOOTABLE ON PPC"
@@ -204,6 +210,7 @@ nonisolated struct DiskImageInspector {
             hasApplePartitionMap: hasAPM,
             apmBlockStride: apmStride,
             hasISO9660: hasISO,
+            hasUDF: hasUDF,
             isoVolumeID: isoVolID,
             partitions: partitions,
             verdictTitle: verdictTitle,
@@ -303,6 +310,8 @@ struct ContentView: View {
     @State private var sectorSummary: CDSectorIntegrity.Summary?
     @State private var toolBusy = false
     @State private var toolError: String?
+    @State private var hybridOutput: URL?
+    @State private var installerCatalog: MacInstallerCatalog?
     @State private var convertedFolder: URL?
     @State private var isTargeted = false
 
@@ -376,6 +385,7 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(minWidth: 680, minHeight: 500)
+        .sheet(item: $installerCatalog) { MacInstallerCatalogView(catalog: $0) }
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -453,6 +463,22 @@ struct ContentView: View {
                         infoRow("ISO-9660 Descriptor (CD001)", r.hasISO9660 ? "Present (Volume ID: \"\(r.isoVolumeID)\")" : "Not Found")
                     }
                     .padding(6)
+                }
+
+                if r.hasISO9660 && r.hasUDF && !r.hasApplePartitionMap && r.partitions.isEmpty {
+                    HStack {
+                        Button("Build Bootable Hybrid Copy…") { buildHybridCopy() }
+                            .disabled(toolBusy)
+                        Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
+                            .disabled(toolBusy)
+                        Button("Mount Disc Image") { mountAnthologyImage() }
+                            .disabled(toolBusy)
+                        if let hybridOutput {
+                            Button("Show Hybrid Copy in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([hybridOutput])
+                            }
+                        }
+                    }
                 }
 
                 // Partition Map Table
@@ -561,6 +587,88 @@ struct ContentView: View {
         }
     }
 
+    private var anthologyDiscNumber: Character? {
+        guard let report, report.hasISO9660, report.hasUDF, !report.hasApplePartitionMap else { return nil }
+        let volumeID = report.isoVolumeID.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        guard volumeID.range(of: #"^MAC_OS_ANTHOLOGY__99_DISK_[1-4]$"#,
+                             options: .regularExpression) != nil else { return nil }
+        return volumeID.last
+    }
+
+    private func mountAnthologyImage() {
+        guard let source = currentURL, let disc = anthologyDiscNumber else { return }
+        toolError = nil
+        AnthologyMounts.shared.mount(source, disc: disc) { error in
+            guard currentURL == source else { return }
+            toolError = error
+        }
+    }
+
+    private func browseAnthologyInstallers() {
+        guard let source = currentURL else { return }
+        let mounted = anthologyDiscNumber.flatMap { AnthologyMounts.shared.volume(for: source, disc: $0) }
+        toolBusy = true
+        toolError = nil
+        Task {
+            defer { toolBusy = false }
+            if let mounted, let catalog = try? await scanAnthology(mounted).get(),
+               currentURL == source, !consoleMode {
+                installerCatalog = catalog
+                return
+            }
+            guard currentURL == source, !consoleMode else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.directoryURL = mounted?.appendingPathComponent("Releases", isDirectory: true)
+                ?? URL(fileURLWithPath: "/Volumes", isDirectory: true)
+            panel.prompt = "Browse Installers"
+            panel.message = "Choose the anthology Releases folder. If the disc is missing, use Mount Disc Image first."
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            let result = await scanAnthology(folder)
+            guard currentURL == source, !consoleMode else { return }
+            switch result {
+            case .success(let catalog): installerCatalog = catalog
+            case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
+    private func scanAnthology(_ folder: URL) async -> Result<MacInstallerCatalog, any Error> {
+        await Task.detached(priority: .utility) {
+            try MacInstallerCatalog.scan(folder)
+        }.result
+    }
+
+    private func buildHybridCopy() {
+        guard let source = currentURL else { return }
+        let donorPicker = NSOpenPanel()
+        donorPicker.prompt = "Choose Donor"
+        donorPicker.message = "Choose a classic HFS optical image that already boots on the target Mac."
+        donorPicker.allowedContentTypes = [.item]
+        guard donorPicker.runModal() == .OK, let donor = donorPicker.url,
+              let directory = selectFolder("Choose Hybrid Output Folder") else { return }
+        let filename = source.deletingPathExtension().lastPathComponent + " (bootable hybrid).iso"
+        let output = directory.appendingPathComponent(filename)
+        let folder = trackFolder
+        hybridOutput = nil
+        toolBusy = true
+        toolError = nil
+        Task {
+            defer { toolBusy = false }
+            let result = await Task.detached(priority: .utility) {
+                let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+                defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
+                try MacHybridImage.build(source: source, donor: donor, destination: output, outputFolder: directory)
+            }.result
+            guard currentURL == source, !consoleMode else { return }
+            switch result {
+            case .success: hybridOutput = output
+            case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
     private func saveMacRepair(_ plan: MacBlessingRepair.Plan) {
         guard let source = currentURL else { return }
         let name = source.deletingPathExtension().lastPathComponent + " (repaired)"
@@ -630,6 +738,7 @@ struct ContentView: View {
     }
 
     private func open(url: URL, from entry: PlayStationTools.ScanEntry? = nil) {
+        AnthologyMounts.shared.select(url)
         inspection?.cancel()
         if entry == nil {
             scanTask?.cancel()
@@ -643,6 +752,7 @@ struct ContentView: View {
         report = nil
         cueRepair = nil
         macRepair = nil
+        hybridOutput = nil
         inspecting = true
         errorMessage = nil
         toolError = nil
@@ -689,6 +799,7 @@ struct ContentView: View {
     }
 
     private func analyze(url: URL, detectConsole: Bool = true) {
+        AnthologyMounts.shared.select(url)
         inspection?.cancel()
         errorMessage = nil
         toolError = nil
@@ -734,7 +845,9 @@ struct ContentView: View {
                 guard !Task.isCancelled else { return }
                 inspecting = false
                 switch result {
-                case .success(let image): report = image
+                case .success(let image):
+                    report = image
+                    if anthologyDiscNumber != nil { mountAnthologyImage() }
                 case .failure(let error): errorMessage = error.localizedDescription
                 }
             }
@@ -972,6 +1085,7 @@ struct ContentView: View {
                     open(url: entry.file, from: entry)
                 } else {
                     selectedDisc = nil
+                    AnthologyMounts.shared.release()
                     currentURL = nil
                     report = nil
                     psReport = nil
