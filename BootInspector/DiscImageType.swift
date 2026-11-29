@@ -9,7 +9,7 @@ nonisolated enum DiscImageType: Equatable, Sendable {
 
     static let descriptors: Set<String> = ["cue", "ccd", "m3u", "m3u8", "toc", "gdi", "nrg",
                                           "pbp", "mds", "cso", "zso", "isz", "dax"]
-    static let signatureRequired: Set<String> = ["ecm", "cso", "zso", "pbp"]
+    static let signatureRequired: Set<String> = ["ecm", "cso", "zso", "pbp", "isz", "dax"]
     private static let rawExtensions: Set<String> = ["bin", "img", "mdf", "raw", "2352", "2448"]
 
     static func detect(_ url: URL, requireContainerSignature: Bool = false) throws -> Self {
@@ -26,6 +26,8 @@ nonisolated enum DiscImageType: Equatable, Sendable {
         if prefix.starts(with: [0, 0x50, 0x42, 0x50]) { return .playStation("pbp") }
         if prefix.starts(with: "CISO".utf8) { return .playStation("cso") }
         if prefix.starts(with: "ZISO".utf8) { return .playStation("zso") }
+        if prefix.starts(with: "IsZ!".utf8) { return .playStation("isz") }
+        if prefix.starts(with: [68, 65, 88, 0]) { return .playStation("dax") }
         if requireContainerSignature && signatureRequired.contains(suffix) { return .unknown }
         let bytes = prefix + (try file.read(upToCount: 42_000 - prefix.count) ?? Data())
 
