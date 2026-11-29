@@ -112,38 +112,74 @@ static void add_installer(hfsvol *target, const char *volume, const char *folder
     check(hfs_closedir(root) == 0 && hfs_umount(source) == 0, "Close installer", volume);
 }
 
+static void add_external_media(hfsvol *target, const char *folder)
+{
+    char path[1024];
+    join(path, sizeof path, folder, "Use Prepared Media", 0);
+    static const char instructions[] =
+        "This installer uses separate media.\r\r"
+        "On the host, open Anthology Installer Media and locate the matching release and language.\r"
+        "For a floppy set, start with Install 1 or the first install disk. When the installer asks "
+        "for another disk, eject the current disk and insert the requested disk in the emulator.\r"
+        "For a hard disk image, attach the prepared image to a compatible Mac emulator. "
+        "Start from a compatible system and open the installer on that volume.\r";
+    hfsfile *file = hfs_create(target, path, "TEXT", "ttxt");
+    check(file != NULL, "Create media instructions", path);
+    check(hfs_write(file, instructions, sizeof instructions - 1) == sizeof instructions - 1,
+          "Write media instructions", path);
+    check(hfs_close(file) == 0, "Close media instructions", path);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        fprintf(stderr, "Usage: %s WRITABLE_DONOR_COPY SYSTEM_753_EN SYSTEM_753_FR\n", argv[0]);
+    if (argc < 5 || (argc - 2) % 3 != 0) {
+        fprintf(stderr, "Usage: %s WRITABLE_DONOR_COPY [VERSION LANGUAGE HFS_IMAGE|external|donor]...\n", argv[0]);
         return 2;
+    }
+    for (int i = 2; i < argc; i += 3) {
+        for (int label = i; label < i + 2; ++label) {
+            if (!*argv[label] || strlen(argv[label]) > 31 || strchr(argv[label], ':')) {
+                fprintf(stderr, "Invalid HFS menu label: %s\n", argv[label]);
+                return 2;
+            }
+        }
     }
     hfsvol *target = hfs_mount(argv[1], 1, HFS_MODE_RDWR);
     check(target != NULL, "Mount disposable donor copy", argv[1]);
     const char *startup = ":System Folder:Startup Items:";
     const char *menu = ":System Folder:Startup Items:Choose Mac OS Version:";
-    const char *v753 = ":System Folder:Startup Items:Choose Mac OS Version:System 7.5.3:";
-    const char *v81 = ":System Folder:Startup Items:Choose Mac OS Version:Mac OS 8.1:";
-    const char *english81 = ":System Folder:Startup Items:Choose Mac OS Version:Mac OS 8.1:US English:";
     hfsdirent existing;
     check(hfs_stat(target, menu, &existing) != 0 && errno == ENOENT, "Startup menu already exists:", menu);
     if (hfs_stat(target, startup, &existing) != 0) {
         check(errno == ENOENT && hfs_mkdir(target, startup) == 0, "Create Startup Items", startup);
     }
     check(hfs_mkdir(target, menu) == 0, "Create version menu", menu);
-    check(hfs_mkdir(target, v753) == 0 && hfs_mkdir(target, v81) == 0, "Create version folders", menu);
-    check(hfs_mkdir(target, english81) == 0, "Create language folder", english81);
-
-    // Optional extras on the donor only are removed to free room. The anthology's
-    // own ISO 9660 and UDF trees are handled separately by the hybrid builder.
-    remove_donor_extras(target, ":CD Extras:");
-    add_installer(target, argv[2], ":System Folder:Startup Items:Choose Mac OS Version:System 7.5.3:US English:");
-    add_installer(target, argv[3], ":System Folder:Startup Items:Choose Mac OS Version:System 7.5.3:French:");
-    const char *installer = ":Install Mac OS 8.1";
-    hfsdirent entry;
-    check(hfs_stat(target, installer, &entry) == 0, "Find Mac OS 8.1 installer", installer);
-    transfer(target, target, installer,
-             ":System Folder:Startup Items:Choose Mac OS Version:Mac OS 8.1:US English:Install Mac OS 8.1", &entry);
+    if (hfs_stat(target, ":CD Extras:", &existing) == 0) {
+        remove_donor_extras(target, ":CD Extras:");
+    }
+    for (int i = 2; i < argc; i += 3) {
+        char version[1024], language[1024];
+        join(version, sizeof version, menu, argv[i], 1);
+        if (hfs_stat(target, version, &existing) != 0) {
+            check(errno == ENOENT && hfs_mkdir(target, version) == 0, "Create version folder", version);
+        }
+        join(language, sizeof language, version, argv[i + 1], 1);
+        const char *source = argv[i + 2];
+        if (!strcmp(source, "external") || !strcmp(source, "donor")) {
+            check(hfs_mkdir(target, language) == 0, "Create language folder", language);
+            if (!strcmp(source, "external")) {
+                add_external_media(target, language);
+            } else {
+                const char *installer = ":Install Mac OS 8.1";
+                char to[1024];
+                join(to, sizeof to, language, installer + 1, 0);
+                check(hfs_stat(target, installer, &existing) == 0, "Find donor installer", installer);
+                transfer(target, target, installer, to, &existing);
+            }
+        } else {
+            add_installer(target, source, language);
+        }
+    }
     hfsdirent menu_entry;
     check(hfs_stat(target, menu, &menu_entry) == 0, "Read menu folder ID", menu);
     check(hfs_umount(target) == 0, "Save disposable donor copy", argv[1]);

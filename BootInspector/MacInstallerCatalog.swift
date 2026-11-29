@@ -71,46 +71,60 @@ nonisolated struct MacInstallerCatalog: Identifiable {
 struct MacInstallerCatalogView: View {
     let catalog: MacInstallerCatalog
     @Environment(\.dismiss) private var dismiss
-    @State private var selection: URL?
+    @State private var selection: Set<URL> = []
     @State private var error: String?
     @State private var exporting = false
 
-    private var selected: MacInstallerCatalog.Entry? {
-        catalog.entries.first { $0.id == selection }
+    private var releases: [String] {
+        Array(Set(catalog.entries.map(\.release))).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Anthology Installers").font(.headline)
-            Text("Choose a release and language to export its media for use in a compatible emulator.")
+            Text("Select the languages to prepare for your boot chooser.")
                 .foregroundStyle(.secondary)
-            Table(catalog.entries, selection: $selection) {
-                TableColumn("Release", value: \.release)
-                TableColumn("Language", value: \.language)
-                TableColumn("Media files") { entry in Text(entry.media.count.formatted()) }
-            }
-            if let selected {
-                Text(selected.media.map(\.lastPathComponent).joined(separator: ", "))
-                    .font(.caption)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
+            List {
+                ForEach(releases, id: \.self) { release in
+                    DisclosureGroup(release) {
+                        ForEach(catalog.entries.filter { $0.release == release }) { entry in
+                            Toggle(isOn: Binding(
+                                get: { selection.contains(entry.id) },
+                                set: { selected in
+                                    if selected { selection.insert(entry.id) }
+                                    else { selection.remove(entry.id) }
+                                }
+                            )) {
+                                Text(entry.language)
+                                Text("\(entry.media.count) media files").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             }
             if let error { Text(error).foregroundStyle(.red) }
             HStack {
-                Button("Export Media…", action: export).disabled(selected == nil || exporting)
+                Button("Select All") { selection = Set(catalog.entries.map(\.id)) }
+                Button("Clear Selection") { selection.removeAll() }
                 Spacer()
+                Button("Prepare Selected Media…", action: export).disabled(selection.isEmpty)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
+            .disabled(exporting)
         }
+        .interactiveDismissDisabled(exporting)
         .padding()
         .frame(minWidth: 640, minHeight: 400)
     }
 
     private func export() {
-        guard let selected else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(selected.release) - \(selected.language)"
-        panel.prompt = "Export"
+        let selected = catalog.entries.filter { selection.contains($0.id) }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Prepare Media"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let root = catalog.root
         exporting = true
@@ -124,9 +138,12 @@ struct MacInstallerCatalogView: View {
                     if sourceScope { root.stopAccessingSecurityScopedResource() }
                     if targetScope { destination.stopAccessingSecurityScopedResource() }
                 }
-                try FileManager.default.copyItem(at: selected.folder, to: destination)
+                return try ClassicInstallerMedia.prepare(selected, in: destination)
             }.result
-            if case .failure(let failure) = result { error = failure.localizedDescription }
+            switch result {
+            case .success(let output): NSWorkspace.shared.activateFileViewerSelecting([output])
+            case .failure(let failure): error = failure.localizedDescription
+            }
         }
     }
 }
