@@ -77,6 +77,7 @@ nonisolated enum ClassicInstallerMedia {
         let targetSize = headerOnly ? min(blocks * 512, 1536) : blocks * 512
         var written = 0
         for index in 0..<(count - 1) {
+            try Task.checkCancellation()
             if written == targetSize { break }
             let row = 128 + index * 12
             let sectors = try be(map, row + 12, 3) - be(map, row, 3)
@@ -211,6 +212,7 @@ extension ClassicInstallerMedia {
                                                release: single.release, language: single.language,
                                                destination: staging.appendingPathComponent(filename),
                                                mountedInstaller: mountedInstaller)
+            try Task.checkCancellation()
             try fm.moveItem(at: staging, to: output)
             return output.appendingPathComponent(filename)
         }
@@ -252,6 +254,7 @@ extension ClassicInstallerMedia {
                 to: staging.appendingPathComponent("Media Conversion Report.txt"), atomically: true, encoding: .utf8
             )
         }
+        try Task.checkCancellation()
         try fm.moveItem(at: staging, to: output)
         if opticalDonor != nil { return output.appendingPathComponent("\(title) - Bootable Optical.iso") }
         return output

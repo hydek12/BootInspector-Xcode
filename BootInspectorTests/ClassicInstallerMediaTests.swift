@@ -65,4 +65,15 @@ struct ClassicInstallerMediaTests {
         #expect(bytes.count == 1536)
         #expect(ClassicInstallerMedia.isHFSPlusHeader(bytes.subdata(in: 1024..<1150)))
     }
+
+    @MainActor
+    @Test func installerAccessAcceptsMountedRootOrSoftwareInstallersOnly() {
+        let volume = URL(fileURLWithPath: "/Volumes/Example Installer", isDirectory: true)
+        let mount = MacInstallerMount(volume: volume)
+        let folder = volume.appendingPathComponent("Software Installers", isDirectory: true)
+        #expect(mount.installerFolder(granted: volume) == folder)
+        #expect(mount.installerFolder(granted: folder) == folder)
+        #expect(mount.installerFolder(granted: volume.appendingPathComponent("CD Extras")) == nil)
+        #expect(mount.installerFolder(granted: URL(fileURLWithPath: "/Volumes/Other/Software Installers")) == nil)
+    }
 }
