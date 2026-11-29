@@ -49,6 +49,8 @@ nonisolated enum MacBootCatalog {
         static let system = Self(rawValue: 1)
         static let finder = Self(rawValue: 2)
         static let boot = Self(rawValue: 4)
+        static let system68K = Self(rawValue: 8)
+        static let finder68K = Self(rawValue: 16)
         static let required: Self = [.system, .finder, .boot]
     }
 
@@ -64,6 +66,24 @@ nonisolated enum MacBootCatalog {
             return .unavailable(error.rawValue)
         } catch {
             return .unavailable(error.localizedDescription)
+        }
+    }
+
+    static func inspect68K(handle: FileHandle, header: Data, offset: UInt64, length: UInt64,
+                           blessedID: UInt32) -> Folder? {
+        guard u16(header, 0) == 0x4244, blessedID >= 2 else { return nil }
+        do {
+            try handle.seek(toOffset: offset)
+            guard let boot = try handle.read(upToCount: 1024), boot.count == 1024,
+                  boot.prefix(2).elementsEqual("LK".utf8), boot[2] == 0x60,
+                  boot[10] == 6, boot[11..<17].elementsEqual("System".utf8),
+                  boot[26] == 6, boot[27..<33].elementsEqual("Finder".utf8),
+                  boot[138...].contains(where: { $0 != 0 }) else { return nil }
+            let (folders, startup) = try readCatalog(handle: handle, header: header, offset: offset, length: length)
+            guard startup[blessedID]?.contains([.system68K, .finder68K]) == true else { return nil }
+            return folders[blessedID]
+        } catch {
+            return nil
         }
     }
 
@@ -214,8 +234,16 @@ nonisolated enum MacBootCatalog {
                         }
                     } else {
                         switch finderType {
-                        case 0x7A737973 where resourceSize > 0: startup[parent, default: []].insert(.system)
-                        case 0x464E4452 where dataSize > 0 || resourceSize > 0: startup[parent, default: []].insert(.finder)
+                        case 0x7A737973 where resourceSize > 0:
+                            startup[parent, default: []].insert(.system)
+                            if classic, node[nameStart..<(nameStart + nameLength)].elementsEqual("System".utf8) {
+                                startup[parent, default: []].insert(.system68K)
+                            }
+                        case 0x464E4452 where dataSize > 0 || resourceSize > 0:
+                            startup[parent, default: []].insert(.finder)
+                            if classic, node[nameStart..<(nameStart + nameLength)].elementsEqual("Finder".utf8) {
+                                startup[parent, default: []].insert(.finder68K)
+                            }
                         case 0x74627869 where dataSize > 0: startup[parent, default: []].insert(.boot)
                         default: break
                         }

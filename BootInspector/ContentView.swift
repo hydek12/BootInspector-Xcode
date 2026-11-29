@@ -40,6 +40,7 @@ nonisolated struct PartitionRecord: Identifiable {
     let hfsStatus: String?
     let blessedFolderID: UInt32?
     let bootFinding: MacBootCatalog.Finding?
+    let startup68K: MacBootCatalog.Folder?
 
     var hasVerifiedBootFiles: Bool {
         if case .verified = bootFinding { return true }
@@ -61,6 +62,8 @@ nonisolated struct ImageReport {
     let verdictTitle: String
     let verdictDetail: String
     let isBootablePPC: Bool
+    let has68KBootFiles: Bool
+    var hasRecognizedMacStartup: Bool { isBootablePPC || has68KBootFiles }
     let suggestedOpenBIOSCommand: String?
 }
 
@@ -127,12 +130,14 @@ nonisolated struct DiskImageInspector {
                 var hfsStatus: String? = nil
                 var blessedID: UInt32? = nil
                 var bootFinding: MacBootCatalog.Finding?
+                var startup68K: MacBootCatalog.Folder?
 
                 if pType == "Apple_HFS" || pType == "Apple_HFSX" {
                     let result = inspectHFSPartition(handle: handle, partitionOffset: byteOffset, partitionSize: byteSize, fileSize: fileSize)
                     hfsStatus = result.summary
                     blessedID = result.blessedDirID
                     bootFinding = result.finding
+                    startup68K = result.startup68K
                 }
 
                 partitions.append(PartitionRecord(
@@ -145,7 +150,8 @@ nonisolated struct DiskImageInspector {
                     byteSize: byteSize,
                     hfsStatus: hfsStatus,
                     blessedFolderID: blessedID,
-                    bootFinding: bootFinding
+                    bootFinding: bootFinding,
+                    startup68K: startup68K
                 ))
             }
         }
@@ -155,12 +161,14 @@ nonisolated struct DiskImageInspector {
             partitions.append(PartitionRecord(
                 id: 0, name: "Standalone Mac volume", type: "Apple_HFS", startBlock: 0,
                 blockCount: UInt32(clamping: fileSize / 512), byteOffset: 0, byteSize: fileSize,
-                hfsStatus: volume.summary, blessedFolderID: volume.blessedDirID, bootFinding: volume.finding
+                hfsStatus: volume.summary, blessedFolderID: volume.blessedDirID, bootFinding: volume.finding,
+                startup68K: volume.startup68K
             ))
         }
 
         // 4. Generate Bootability Verdict
         let verifiedPartition = partitions.first(where: \.hasVerifiedBootFiles)
+        let startup68K = partitions.compactMap(\.startup68K).first
         let hfsPartitions = partitions.filter { $0.type == "Apple_HFS" || $0.type == "Apple_HFSX" }
 
         let verdictTitle: String
@@ -173,6 +181,10 @@ nonisolated struct DiskImageInspector {
             verdictTitle = "CLASSIC MAC PPC BOOT FILES VERIFIED"
             verdictDetail = partition.bootFinding?.detail ?? ""
             if !standaloneHFS { suggestedCmd = "boot cd:\(partition.id),\\:tbxi" }
+        } else if let startup68K {
+            isBootablePPC = false
+            verdictTitle = "CLASSIC MAC 68K BOOT FILES VERIFIED"
+            verdictDetail = "Classic boot blocks point to System and Finder in the blessed “\(startup68K.name)” folder. Use a compatible 68k Mac profile such as Quadra in UTM."
         } else if !hfsPartitions.isEmpty {
             isBootablePPC = false
             let finding = hfsPartitions.compactMap(\.bootFinding).first { finding in
@@ -216,23 +228,24 @@ nonisolated struct DiskImageInspector {
             verdictTitle: verdictTitle,
             verdictDetail: verdictDetail,
             isBootablePPC: isBootablePPC,
+            has68KBootFiles: startup68K != nil,
             suggestedOpenBIOSCommand: suggestedCmd
         )
     }
 
     private static func inspectHFSPartition(handle: FileHandle, partitionOffset: UInt64, partitionSize: UInt64, fileSize: UInt64)
-        -> (summary: String, blessedDirID: UInt32?, finding: MacBootCatalog.Finding?) {
+        -> (summary: String, blessedDirID: UInt32?, finding: MacBootCatalog.Finding?, startup68K: MacBootCatalog.Folder?) {
         // Volume Header / Master Directory Block sits 1024 bytes into the partition
         let mdbOffset = partitionOffset + 1024
         guard partitionOffset <= fileSize, partitionSize <= fileSize - partitionOffset,
               partitionSize >= 1536 else {
-            return ("Partition truncated past EOF", nil, nil)
+            return ("Partition truncated past EOF", nil, nil, nil)
         }
 
         do {
             try handle.seek(toOffset: mdbOffset)
             guard var block = try handle.read(upToCount: 512), block.count == 512 else {
-                return ("Unable to read Volume Header", nil, nil)
+                return ("Unable to read Volume Header", nil, nil, nil)
             }
 
             var volumeOffset = partitionOffset
@@ -246,14 +259,14 @@ nonisolated struct DiskImageInspector {
                 let length = UInt64(block.readUInt16BE(at: 128) ?? 0) * allocationSize
                 guard allocationSize > 0, allocationSize.isMultiple(of: 512),
                       start <= partitionSize, length >= 1536, length <= partitionSize - start else {
-                    return ("Invalid HFS wrapper extent", nil, nil)
+                    return ("Invalid HFS wrapper extent", nil, nil, nil)
                 }
                 volumeOffset += start
                 volumeSize = length
                 try handle.seek(toOffset: volumeOffset + 1024)
                 guard let embeddedHeader = try handle.read(upToCount: 512), embeddedHeader.count == 512,
                       embeddedHeader.readUInt16BE(at: 0) == embedded else {
-                    return ("Missing embedded HFS Plus header", nil, nil)
+                    return ("Missing embedded HFS Plus header", nil, nil, nil)
                 }
                 block = embeddedHeader
                 signature = embedded
@@ -261,16 +274,18 @@ nonisolated struct DiskImageInspector {
             }
             let isClassic = signature == 0x4244
             guard isClassic || signature == 0x482B || signature == 0x4858 else {
-                return (String(format: "Unknown HFS signature (0x%04X)", signature), nil, nil)
+                return (String(format: "Unknown HFS signature (0x%04X)", signature), nil, nil, nil)
             }
             let format = isClassic ? "HFS Standard" : signature == 0x4858 ? "HFSX" : "HFS+"
             let label = wrapped ? "\(format) in HFS wrapper" : format
             let blessedID = block.readUInt32BE(at: isClassic ? 92 : 80) ?? 0
             let finding = MacBootCatalog.inspect(handle: handle, header: block, offset: volumeOffset,
                                                  length: volumeSize, blessedID: blessedID)
-            return ("\(label) · recorded folder ID \(blessedID)", blessedID, finding)
+            let startup68K = isClassic ? MacBootCatalog.inspect68K(handle: handle, header: block, offset: volumeOffset,
+                                                                  length: volumeSize, blessedID: blessedID) : nil
+            return ("\(label) · recorded folder ID \(blessedID)", blessedID, finding, startup68K)
         } catch {
-            return ("I/O error reading partition header", nil, nil)
+            return ("I/O error reading partition header", nil, nil, nil)
         }
     }
 }
@@ -419,14 +434,14 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 14) {
                 // Verdict Banner
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: r.isBootablePPC ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    Image(systemName: r.hasRecognizedMacStartup ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 28))
-                        .foregroundColor(r.isBootablePPC ? .green : .orange)
+                        .foregroundColor(r.hasRecognizedMacStartup ? .green : .orange)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(r.verdictTitle)
                             .font(.headline)
-                            .foregroundColor(r.isBootablePPC ? .green : .orange)
+                            .foregroundColor(r.hasRecognizedMacStartup ? .green : .orange)
                         Text(r.verdictDetail)
                             .font(.subheadline)
                             .fixedSize(horizontal: false, vertical: true)
@@ -451,7 +466,7 @@ struct ContentView: View {
                 .padding(14)
                 .background(
                     RoundedRectangle(cornerRadius: 10)
-                        .fill((r.isBootablePPC ? Color.green : Color.orange).opacity(0.12))
+                        .fill((r.hasRecognizedMacStartup ? Color.green : Color.orange).opacity(0.12))
                 )
 
                 // Low-Level Header Summary Grid
@@ -509,7 +524,7 @@ struct ContentView: View {
                                             .font(.system(.caption, design: .monospaced))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(part.hasVerifiedBootFiles ? Color.green.opacity(0.2) : Color.secondary.opacity(0.15))
+                                            .background((part.hasVerifiedBootFiles || part.startup68K != nil) ? Color.green.opacity(0.2) : Color.secondary.opacity(0.15))
                                             .cornerRadius(4)
                                     }
 
@@ -519,15 +534,18 @@ struct ContentView: View {
 
                                     if let hfs = part.hfsStatus {
                                         HStack(spacing: 6) {
-                                            Image(systemName: part.hasVerifiedBootFiles ? "checkmark.circle.fill" : "questionmark.circle")
-                                                .foregroundColor(part.hasVerifiedBootFiles ? .green : .secondary)
+                                            Image(systemName: (part.hasVerifiedBootFiles || part.startup68K != nil) ? "checkmark.circle.fill" : "questionmark.circle")
+                                                .foregroundColor((part.hasVerifiedBootFiles || part.startup68K != nil) ? .green : .secondary)
                                             Text(hfs)
                                                 .font(.caption)
                                                 .fontWeight(.medium)
                                         }
                                         .padding(.top, 2)
                                     }
-                                    if let finding = part.bootFinding {
+                                    if let startup = part.startup68K {
+                                        Text("68k startup folder: \(startup.name)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let finding = part.bootFinding, part.startup68K == nil || part.hasVerifiedBootFiles {
                                         Text(finding.detail).font(.caption).foregroundStyle(.secondary)
                                         if r.hasApplePartitionMap { macRepairControls(for: part.id, finding: finding) }
                                     }

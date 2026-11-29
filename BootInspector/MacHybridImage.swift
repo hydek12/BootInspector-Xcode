@@ -28,9 +28,6 @@ nonisolated enum MacHybridImage {
         }
         let sourceBlocks = Int(sourceBytes) / sector
         let driverBlocks = (donorVolumeOffset - donorDriverOffset) / sector
-        let hfsBlocks = (Int(donorBytes) - donorVolumeOffset) / sector
-        let shift = driverBlocks + hfsBlocks
-        guard sourceBlocks + shift <= Int(UInt32.max / 4) else { throw Failure("The hybrid exceeds the Apple Partition Map range.") }
         var header = try read(input, at: 0, count: systemArea)
         guard header.allSatisfy({ $0 == 0 }) else { throw Failure("The source must have an unused ISO system area.") }
         let sample = try read(boot, at: 0, count: donorVolumeOffset + sector)
@@ -38,6 +35,24 @@ nonisolated enum MacHybridImage {
               sample[donorVolumeOffset..<(donorVolumeOffset + 2)].elementsEqual("LK".utf8),
               sample[(donorVolumeOffset + 1024)..<(donorVolumeOffset + 1026)].elementsEqual("BD".utf8) else {
             throw Failure("Choose a boot-tested optical donor with the supported classic HFS layout.")
+        }
+
+        // The physical 512-byte map is authoritative for these optical donors.
+        // Some original Toast images carry trailing padding and repeat the HFS
+        // extent in 512-byte units even in their 2048-byte map.
+        let hfsEntry = sample.subdata(in: 1024..<1536)
+        let hfsBytes = number(hfsEntry, 12, 4, big: true) * 512
+        guard hfsEntry.prefix(2).elementsEqual("PM".utf8),
+              hfsEntry.readASCII(at: 48, length: 32) == "Apple_HFS",
+              number(hfsEntry, 8, 4, big: true) * 512 == donorVolumeOffset,
+              hfsBytes >= 2 * sector, hfsBytes.isMultiple(of: sector),
+              UInt64(donorVolumeOffset + hfsBytes) <= donorBytes else {
+            throw Failure("The donor has an invalid classic HFS partition extent.")
+        }
+        let hfsBlocks = hfsBytes / sector
+        let shift = driverBlocks + hfsBlocks
+        guard sourceBlocks + shift <= Int(UInt32.max / 4) else {
+            throw Failure("The hybrid exceeds the Apple Partition Map range.")
         }
 
         var patches: [Int: Data] = [:]
@@ -191,8 +206,11 @@ nonisolated enum MacHybridImage {
                     start = cut * sector / stride
                     length = driverBlocks * sector / stride
                 case "Apple_HFS":
-                    guard number(entry, 8, 4, big: true) * stride == donorVolumeOffset,
-                          number(entry, 12, 4, big: true) * stride == hfsBlocks * sector else {
+                    let donorStart = number(entry, 8, 4, big: true)
+                    let donorLength = number(entry, 12, 4, big: true)
+                    let units = stride == sector && donorStart * 512 == donorVolumeOffset ? 512 : stride
+                    guard donorStart * units == donorVolumeOffset,
+                          donorLength * units == hfsBytes else {
                         throw Failure("Unknown donor HFS extent.")
                     }
                     start = (cut + driverBlocks) * sector / stride
