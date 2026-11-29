@@ -947,7 +947,7 @@ struct ContentView: View {
                             if ["CUE", "CCD", "TOC", "GDI"].contains(report.format) {
                                 Button("Grant Track Folder Access…") { grantTrackFolder(for: report.file) }
                             }
-                            if !["CHD", "TOC", "NRG", "GDI", "ECM"].contains(report.format),
+                            if !["CHD", "TOC", "NRG", "GDI", "ECM", "PBP"].contains(report.format),
                                report.tracks.contains(where: { $0.frames != nil }) {
                                 Button(verifying ? "Hashing…" : "Calculate Track SHA-1") { verifyTracks(report) }
                                     .disabled(verifying)

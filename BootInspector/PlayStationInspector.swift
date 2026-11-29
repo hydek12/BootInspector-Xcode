@@ -94,7 +94,20 @@ nonisolated enum PlayStationInspector {
             return report
         case "ecm":
             return try inspectECM(url, container: report)
-        case "pbp", "cso", "zso", "isz", "dax", "mds":
+        case "pbp":
+            let disc = try PBPDisc(url)
+            report.size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            report.tracks = disc.tracks
+            for track in disc.tracks where track.type.hasPrefix("MODE") {
+                let readSector = { try disc.sector(track: track, block: $0) }
+                guard let descriptor = try volumeDescriptor(frames: track.frames ?? 0, readSector: readSector) else { continue }
+                try inspectFilesystem(track: track, descriptor: descriptor, report: &report, readSector: readSector)
+                if report.bootPath != nil { break }
+            }
+            if report.bootPath == nil { report.warnings.append("No PlayStation boot entry was found in the PBP disc.") }
+            if report.region == "Conflicting evidence" { report.warnings.append("The boot serial and license area indicate different regions.") }
+            return report
+        case "cso", "zso", "isz", "dax", "mds":
             let guidance = kind == "mds" ? "Open the companion MDF to inspect its data track, or convert MDS/MDF to CUE/BIN to preserve the track layout." :
                 "Decode or convert the image to CUE/BIN or CHD before inspection."
             throw InspectionError("\(kind.uppercased()) container. \(guidance)")
