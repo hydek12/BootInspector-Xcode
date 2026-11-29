@@ -31,7 +31,8 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 | TOC, NRG, GDI | Inspect by temporary conversion when the selected chdman supports the layout. |
 | ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
 | M3U / M3U8 | Inspect local playlist members individually. |
-| MDS, PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
+| CSO, ZSO | Direct inspection of version 1 compressed ISO files with 2,048-byte blocks. |
+| MDS, PBP, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
 
 ## Convert CUE audio or export a CHD
 

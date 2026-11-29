@@ -94,7 +94,23 @@ nonisolated enum PlayStationInspector {
             return report
         case "ecm":
             return try inspectECM(url, container: report)
-        case "pbp", "cso", "zso", "isz", "dax", "mds":
+        case "cso", "zso":
+            let image = try CompressedISO(url)
+            report.size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let track = PlayStationTrack(id: 1, type: "MODE1/2048", file: url, sectorBytes: 2048,
+                                         start: 0, frames: image.frames)
+            report.tracks = [track]
+            if let saturn = try SaturnBootHeader(image.sector(0)) {
+                report.saturn = saturn
+                return report
+            }
+            if let descriptor = try volumeDescriptor(frames: image.frames, readSector: image.sector) {
+                try inspectFilesystem(track: track, descriptor: descriptor, report: &report, readSector: image.sector)
+            }
+            if report.bootPath == nil { report.warnings.append("No PlayStation boot entry was found in the compressed ISO.") }
+            if report.region == "Conflicting evidence" { report.warnings.append("The boot serial and license area indicate different regions.") }
+            return report
+        case "pbp", "isz", "dax", "mds":
             let guidance = kind == "mds" ? "Open the companion MDF to inspect its data track, or convert MDS/MDF to CUE/BIN to preserve the track layout." :
                 "Decode or convert the image to CUE/BIN or CHD before inspection."
             throw InspectionError("\(kind.uppercased()) container. \(guidance)")
