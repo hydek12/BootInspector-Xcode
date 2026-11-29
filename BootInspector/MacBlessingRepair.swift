@@ -19,7 +19,7 @@ nonisolated enum MacBlessingRepair {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let report = try DiskImageInspector.inspect(url: source)
-        guard let partition = report.partitions.first(where: { $0.id == partitionID }) else {
+        guard report.hasApplePartitionMap, let partition = report.partitions.first(where: { $0.id == partitionID }) else {
             throw RepairError("The selected partition is missing from the Apple Partition Map.")
         }
         switch partition.bootFinding {

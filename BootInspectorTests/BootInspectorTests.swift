@@ -55,6 +55,43 @@ struct BootInspectorTests {
         #expect(report.partitions.first?.hfsStatus == "Partition truncated past EOF")
     }
 
+    @Test func recognizesStandaloneHFSVolumesWithoutAnApplePartitionMap() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        for signature in [UInt64(0x4244), 0x482B, 0x4858] {
+            let mapped = DiscFixture.macImage(signature: signature)
+            var volume = Data(mapped.dropFirst(8 * 512))
+            if signature == 0x4244 {
+                // The standalone volume geometry must cover its catalog and allocation blocks.
+                DiscFixture.put(3, in: &volume, at: 1024 + 28, count: 2)
+                let originalCatalog = Data(volume[1536..<2560])
+                volume.replaceSubrange(3072..<4096, with: originalCatalog)
+            }
+            let url = try fixture.write("installer-\(signature).img", volume)
+            let report = try DiskImageInspector.inspect(url: url)
+            #expect(try DiscImageType.detect(url) == .mac)
+            #expect(!report.hasApplePartitionMap)
+            #expect(report.partitions.first?.byteOffset == 0)
+            #expect(report.partitions.first?.blessedFolderID == 42)
+            #expect(report.partitions.first?.hfsStatus?.contains("HFS") == true)
+            #expect(report.isBootablePPC)
+            #expect(report.suggestedOpenBIOSCommand == nil)
+        }
+    }
+
+    @Test func rejectsAnImpossibleStandaloneHFSAllocationExtent() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        var data = Data(count: 4096)
+        DiscFixture.put(0x4244, in: &data, at: 1024, count: 2)
+        DiscFixture.put(65535, in: &data, at: 1042, count: 2)
+        DiscFixture.put(512, in: &data, at: 1044, count: 4)
+        DiscFixture.put(3, in: &data, at: 1052, count: 2)
+        let url = try fixture.write("not-hfs.img", data)
+        #expect(try DiscImageType.detect(url) == .unknown)
+        #expect(try DiskImageInspector.inspect(url: url).partitions.isEmpty)
+    }
+
     @Test func handlesZeroEntryPartitionMap() throws {
         let fixture = try DiscFixture()
         defer { fixture.remove() }

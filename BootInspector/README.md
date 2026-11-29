@@ -22,7 +22,7 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 
 ## Classic Mac catalog and repair
 
-The PowerPC tbxi profile checks the catalog for System, Finder, and a tbxi boot file. It covers HFS, HFS+, HFSX, and HFS-wrapped HFS+ and reports catalog layouts requiring extents overflow records as unverified. For a missing or stale blessing on clean, unwrapped, non-journaled HFS+, **Preview Blessing Repair** checks candidate folders and startup-file metadata. **Save Repaired Image** writes and verifies a separate copy.
+Standalone HFS, HFS+, and HFSX volumes are visible even when they have no partition map. The PowerPC tbxi profile checks the catalog for System, Finder, and a tbxi boot file. It covers HFS, HFS+, HFSX, and HFS-wrapped HFS+ and reports catalog layouts requiring extents overflow records as unverified. For a missing or stale blessing on clean, unwrapped, non-journaled HFS+, **Preview Blessing Repair** checks candidate folders and startup-file metadata. **Save Repaired Image** writes and verifies a separate copy.
 
 ## PlayStation catalogs and LibCrypt
 
@@ -32,7 +32,7 @@ Use **Catalogs** to load a locally supplied DuckStation GameDB YAML or a Redump-
 
 | Input | What BootInspector can read |
 |---|---|
-| Mac OS ISO, IMG, TOAST, CDR | Raw disc structure and partition boot metadata. Compressed DMG and NDIF containers may need conversion first. |
+| Mac OS ISO, IMG, TOAST, CDR | Raw disc structure, Apple Partition Maps, and standalone HFS-family volumes. Filesystem recognition and the PowerPC boot verdict are reported separately. Compressed DMG and NDIF containers may need conversion first. |
 | CUE/BIN, BIN, IMG, ISO, raw MDF | Console boot and track information. Standalone data images omit companion tracks and layout information from a CUE. Recognized raw layouts include 2,352-byte sectors and 2,448-byte sectors with subchannel data. |
 | CloneCD CCD/IMG/SUB | Data sectors, audio track boundaries, and SUB presence. Data marked scrambled is descrambled for boot and sector integrity checks. SHA-1 reports the stored bytes. |
 | CHD v5 | CD track metadata. Read boot data directly with bundled libchdr, or choose **Inspect With chdman** for the extraction fallback. The batch scanner uses the native decoder when available. |

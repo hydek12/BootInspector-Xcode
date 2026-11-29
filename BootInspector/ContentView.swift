@@ -30,7 +30,7 @@ extension Data {
 // MARK: - Inspection Models
 
 nonisolated struct PartitionRecord: Identifiable {
-    let id: Int              // 1-based partition number (matches OpenBIOS cd:X)
+    let id: Int              // APM partition number, or zero for a standalone volume
     let name: String
     let type: String
     let startBlock: UInt32
@@ -101,6 +101,7 @@ nonisolated struct DiskImageInspector {
         }
 
         var partitions: [PartitionRecord] = []
+        let standaloneHFS = apmStride == 0 && DiscImageType.hasStandaloneHFSHeader(headerData, fileSize: fileSize)
         let hasAPM = apmStride > 0
 
         if hasAPM {
@@ -147,6 +148,15 @@ nonisolated struct DiskImageInspector {
             }
         }
 
+        if standaloneHFS {
+            let volume = inspectHFSPartition(handle: handle, partitionOffset: 0, partitionSize: fileSize, fileSize: fileSize)
+            partitions.append(PartitionRecord(
+                id: 0, name: "Standalone Mac volume", type: "Apple_HFS", startBlock: 0,
+                blockCount: UInt32(clamping: fileSize / 512), byteOffset: 0, byteSize: fileSize,
+                hfsStatus: volume.summary, blessedFolderID: volume.blessedDirID, bootFinding: volume.finding
+            ))
+        }
+
         // 4. Generate Bootability Verdict
         let verifiedPartition = partitions.first(where: \.hasVerifiedBootFiles)
         let hfsPartitions = partitions.filter { $0.type == "Apple_HFS" || $0.type == "Apple_HFSX" }
@@ -160,7 +170,7 @@ nonisolated struct DiskImageInspector {
             isBootablePPC = true
             verdictTitle = "CLASSIC MAC PPC BOOT FILES VERIFIED"
             verdictDetail = partition.bootFinding?.detail ?? ""
-            suggestedCmd = "boot cd:\(partition.id),\\:tbxi"
+            if !standaloneHFS { suggestedCmd = "boot cd:\(partition.id),\\:tbxi" }
         } else if !hfsPartitions.isEmpty {
             isBootablePPC = false
             let finding = hfsPartitions.compactMap(\.bootFinding).first { finding in
@@ -169,10 +179,14 @@ nonisolated struct DiskImageInspector {
                 default: false
                 }
             }
-            verdictTitle = finding == nil ? "CLASSIC MAC PPC BOOT UNVERIFIED" : "SYSTEM FOLDER BLESSING NEEDS ATTENTION"
+            verdictTitle = finding == nil ? "MAC FILESYSTEM DETECTED · PPC BOOT UNVERIFIED" : "SYSTEM FOLDER BLESSING NEEDS ATTENTION"
             verdictDetail = (finding ?? hfsPartitions.first?.bootFinding)?.detail ??
                 hfsPartitions.first?.hfsStatus ?? "The Mac boot metadata could not be verified."
-        } else if hasISO && !hasAPM {
+        } else if hasAPM {
+            isBootablePPC = false
+            verdictTitle = "APPLE PARTITION MAP DETECTED"
+            verdictDetail = "The map has no readable HFS or HFSX entry with verified PowerPC boot files."
+        } else if hasISO {
             isBootablePPC = false
             verdictTitle = "PC / ISO-9660 ONLY — NOT BOOTABLE ON PPC"
             verdictDetail = "This image contains an ISO-9660 header (\(isoVolID)) with no Apple Partition Map. It was likely dumped on Windows or Linux and stripped of Mac boot metadata."
@@ -442,7 +456,7 @@ struct ContentView: View {
                 }
 
                 // Partition Map Table
-                GroupBox("Apple Partition Map Entries") {
+                GroupBox(r.hasApplePartitionMap ? "Apple Partition Map Entries" : "Mac Volumes") {
                     if r.partitions.isEmpty {
                         Text("No Apple Partition Map entries exist in this image.")
                             .font(.caption)
@@ -454,7 +468,7 @@ struct ContentView: View {
                             ForEach(r.partitions) { part in
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
-                                        Text("Partition #\(part.id): \(part.name)")
+                                        Text(r.hasApplePartitionMap ? "Partition #\(part.id): \(part.name)" : part.name)
                                             .font(.system(.subheadline, design: .monospaced))
                                             .fontWeight(.bold)
                                         Spacer()
@@ -482,7 +496,7 @@ struct ContentView: View {
                                     }
                                     if let finding = part.bootFinding {
                                         Text(finding.detail).font(.caption).foregroundStyle(.secondary)
-                                        macRepairControls(for: part.id, finding: finding)
+                                        if r.hasApplePartitionMap { macRepairControls(for: part.id, finding: finding) }
                                     }
                                 }
                                 .padding(8)
