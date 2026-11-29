@@ -13,7 +13,7 @@ nonisolated enum MacInstallerOpticalImage {
         var errorDescription: String? {
             switch self {
             case .mountedInstallerRequired:
-                "This installer volume uses HFS+. Choose Prepare Selected Media, mount the exported disk image, then use Build from Mounted Installer."
+                "The selected HFS+ installer files were unavailable. Retry the optical export and grant access to the temporary installer volume if macOS asks."
             case .wrongMountedFolder:
                 "Choose the Software Installers folder on the mounted HFS+ installer volume."
             case .writableVolume:
