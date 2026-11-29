@@ -50,6 +50,10 @@ The converter keeps the original input files and preserves CUE track order, inde
 
 Boot metadata, sector integrity, and CHD verification describe image structure. Emulator boot and gameplay tests are separate checks. Use the BIOS required by the selected emulator or recompilation.
 
+## Bundled helper licensing
+
+BootInspector uses the MIT license. Bundled disc tools keep their own licenses. The audited Apple Silicon package includes the exact corresponding source archives and build recipes alongside the app, with notices inside the app under `Contents/Resources/ThirdPartyLicenses`. Its FFmpeg helper comes from the official FFmpeg 9.0 source and uses the LGPL audio-only configuration. Its chdman comes from the verified Homebrew 0.289 bottle. See the [disc tools audit](../docs/disc-tools-release.md) for exact components, provenance, and redistribution details.
+
 ## Project information
 
 [Agent and release rules](../AGENTS.md) · [MIT license](LICENSE)
