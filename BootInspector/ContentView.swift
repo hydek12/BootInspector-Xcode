@@ -596,52 +596,48 @@ struct ContentView: View {
     }
 
     private func mountAnthologyImage() {
-        guard let source = currentURL,
-              let mounter = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskImageMounter") else {
-            toolError = "DiskImageMounter is unavailable. Open the image in Finder to mount the disc."
-            return
-        }
+        guard let source = currentURL, let disc = anthologyDiscNumber else { return }
         toolError = nil
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        NSWorkspace.shared.open([source], withApplicationAt: mounter, configuration: configuration) { _, error in
-            guard let error else { return }
-            Task { @MainActor in
-                guard currentURL == source else { return }
-                toolError = "Could not open the image in DiskImageMounter. \(error.localizedDescription)"
-            }
+        AnthologyMounts.shared.mount(source, disc: disc) { error in
+            guard currentURL == source else { return }
+            toolError = error
         }
     }
 
     private func browseAnthologyInstallers() {
         guard let source = currentURL else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        let volumes = URL(fileURLWithPath: "/Volumes", isDirectory: true)
-        if let disc = anthologyDiscNumber {
-            let name = "Mac OS Anthology '99 Disk \(disc)"
-            let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil) ?? []
-            panel.directoryURL = mounted.first { $0.lastPathComponent == name } ?? volumes
-        } else {
-            panel.directoryURL = volumes
-        }
-        panel.prompt = "Browse Installers"
-        panel.message = "Choose the mounted anthology disc or its Releases folder. If it is missing, use Mount Disc Image first."
-        guard panel.runModal() == .OK, let volume = panel.url else { return }
+        let mounted = anthologyDiscNumber.flatMap { AnthologyMounts.shared.volume(for: source, disc: $0) }
         toolBusy = true
         toolError = nil
         Task {
             defer { toolBusy = false }
-            let result = await Task.detached(priority: .utility) {
-                try MacInstallerCatalog.scan(volume)
-            }.result
+            if let mounted, let catalog = try? await scanAnthology(mounted).get(),
+               currentURL == source, !consoleMode {
+                installerCatalog = catalog
+                return
+            }
+            guard currentURL == source, !consoleMode else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.directoryURL = mounted?.appendingPathComponent("Releases", isDirectory: true)
+                ?? URL(fileURLWithPath: "/Volumes", isDirectory: true)
+            panel.prompt = "Browse Installers"
+            panel.message = "Choose the anthology Releases folder. If the disc is missing, use Mount Disc Image first."
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            let result = await scanAnthology(folder)
             guard currentURL == source, !consoleMode else { return }
             switch result {
             case .success(let catalog): installerCatalog = catalog
             case .failure(let error): toolError = error.localizedDescription
             }
         }
+    }
+
+    private func scanAnthology(_ folder: URL) async -> Result<MacInstallerCatalog, any Error> {
+        await Task.detached(priority: .utility) {
+            try MacInstallerCatalog.scan(folder)
+        }.result
     }
 
     private func buildHybridCopy() {
@@ -742,6 +738,7 @@ struct ContentView: View {
     }
 
     private func open(url: URL, from entry: PlayStationTools.ScanEntry? = nil) {
+        AnthologyMounts.shared.select(url)
         inspection?.cancel()
         if entry == nil {
             scanTask?.cancel()
@@ -802,6 +799,7 @@ struct ContentView: View {
     }
 
     private func analyze(url: URL, detectConsole: Bool = true) {
+        AnthologyMounts.shared.select(url)
         inspection?.cancel()
         errorMessage = nil
         toolError = nil
@@ -1087,6 +1085,7 @@ struct ContentView: View {
                     open(url: entry.file, from: entry)
                 } else {
                     selectedDisc = nil
+                    AnthologyMounts.shared.release()
                     currentURL = nil
                     report = nil
                     psReport = nil
