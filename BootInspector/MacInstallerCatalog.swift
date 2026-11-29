@@ -8,6 +8,10 @@ nonisolated struct MacInstallerCatalog: Identifiable {
         let folder: URL
         let media: [URL]
         var id: URL { folder }
+        var isUpdateOnly: Bool {
+            release.range(of: #"\b(updates?|updater|patch)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        var canBuildOptical: Bool { !isUpdateOnly && media.count == 1 }
     }
 
     let root: URL
@@ -84,6 +88,12 @@ struct MacInstallerCatalogView: View {
     @State private var error: String?
     @State private var exporting = false
     @State private var exportStatus: String?
+    @State private var includeUpdates = false
+
+    private var canBuildOptical: Bool {
+        selection.count == 1 && catalog.entries.first { selection.contains($0.id) }?.canBuildOptical == true
+            && MacInstallerOpticalImage.stagingTool != nil
+    }
 
     private var releases: [String] {
         Array(Set(catalog.entries.map(\.release))).sorted {
@@ -108,7 +118,8 @@ struct MacInstallerCatalogView: View {
                                 }
                             )) {
                                 Text(entry.language)
-                                Text("\(entry.media.count) media files").foregroundStyle(.secondary)
+                                Text(entry.isUpdateOnly ? "Update only" : "\(entry.media.count) media files")
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -127,8 +138,9 @@ struct MacInstallerCatalogView: View {
                 Menu("Export…") {
                     Button("Prepare Installer Media") { export() }
                     Button("Build Bootable Optical Image") { export(optical: true) }
-                        .disabled(MacInstallerOpticalImage.stagingTool == nil || selection.count != 1
-                                  || catalog.entries.first { selection.contains($0.id) }?.media.count != 1)
+                        .disabled(!canBuildOptical)
+                    Toggle("Include Updates from This Installer", isOn: $includeUpdates)
+                        .disabled(!canBuildOptical)
                 }
                 .disabled(selection.isEmpty)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -138,6 +150,7 @@ struct MacInstallerCatalogView: View {
         .onChange(of: selection) {
             error = nil
             exportStatus = nil
+            includeUpdates = false
         }
         .onAppear { MacInstallerExportSession.shared.dismissCatalog = { dismiss() } }
         .onDisappear { MacInstallerExportSession.shared.dismissCatalog = nil }
@@ -150,6 +163,7 @@ struct MacInstallerCatalogView: View {
         guard !exporting else { return }
         let selected = catalog.entries.filter { selection.contains($0.id) }
         let root = catalog.root
+        let updates = optical && includeUpdates
         exporting = true
         error = nil
         exportStatus = nil
@@ -266,7 +280,8 @@ struct MacInstallerCatalogView: View {
                         if targetScope { destination.stopAccessingSecurityScopedResource() }
                     }
                     return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor,
-                                                             mountedInstaller: mounted, preparedInstaller: prepared)
+                                                             mountedInstaller: mounted, preparedInstaller: prepared,
+                                                             includeUpdates: updates)
                 }
                 let output = try await withTaskCancellationHandler {
                     try await worker.value

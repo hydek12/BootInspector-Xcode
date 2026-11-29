@@ -191,11 +191,17 @@ extension ClassicInstallerMedia {
     }
 
     static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL,
-                        opticalDonor: URL? = nil, mountedInstaller: URL? = nil, preparedInstaller: URL? = nil) throws -> URL {
+                        opticalDonor: URL? = nil, mountedInstaller: URL? = nil, preparedInstaller: URL? = nil,
+                        includeUpdates: Bool = false) throws -> URL {
         let fm = FileManager.default
         let single = entries.count == 1 ? entries.first : nil
-        if opticalDonor != nil, single?.media.count != 1 {
-            throw MacHybridImage.Failure("Choose one installer with a single classic HFS volume for optical export.")
+        if opticalDonor != nil {
+            if single?.isUpdateOnly == true {
+                throw MacHybridImage.Failure("This release contains an update. Choose a full system installer for bootable optical export.")
+            }
+            guard single?.canBuildOptical == true else {
+                throw MacHybridImage.Failure("Choose one system installer with a single Macintosh disk image for optical export.")
+            }
         }
         let title = single.map(mediaTitle) ?? "Anthology Installer Media"
         let folderName = opticalDonor == nil ? title : "\(title) - Optical Export"
@@ -211,7 +217,7 @@ extension ClassicInstallerMedia {
             try MacInstallerOpticalImage.build(donor: opticalDonor, installer: preparedInstaller,
                                                release: single.release, language: single.language,
                                                destination: staging.appendingPathComponent(filename),
-                                               mountedInstaller: mountedInstaller)
+                                               mountedInstaller: mountedInstaller, includeUpdates: includeUpdates)
             try Task.checkCancellation()
             try fm.moveItem(at: staging, to: output)
             return output.appendingPathComponent(filename)
@@ -244,7 +250,7 @@ extension ClassicInstallerMedia {
                     let iso = staging.appendingPathComponent("\(title) - Bootable Optical.iso")
                     try MacInstallerOpticalImage.build(donor: opticalDonor, installer: prepared,
                                                        release: entry.release, language: entry.language, destination: iso,
-                                                       mountedInstaller: mountedInstaller)
+                                                       mountedInstaller: mountedInstaller, includeUpdates: includeUpdates)
                 }
             }
         }

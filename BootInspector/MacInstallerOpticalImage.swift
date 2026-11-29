@@ -23,7 +23,7 @@ nonisolated enum MacInstallerOpticalImage {
     }
 
     static func build(donor: URL, installer: URL, release: String, language: String, destination: URL,
-                      mountedInstaller: URL? = nil) throws {
+                      mountedInstaller: URL? = nil, includeUpdates: Bool = false) throws {
         guard let tool = stagingTool else {
             throw MacHybridImage.Failure("This build is missing the classic HFS staging helper.")
         }
@@ -96,7 +96,8 @@ nonisolated enum MacInstallerOpticalImage {
             let process = Process()
             let messages = Pipe()
             process.executableURL = tool
-            process.arguments = [stagedDonor.path, release, language, stagedInstaller.path]
+            process.arguments = [stagedDonor.path, release, language, stagedInstaller.path,
+                                 includeUpdates ? "separate-updates" : "omit-updates"]
             process.standardOutput = messages
             process.standardError = messages
             try process.run()
