@@ -311,6 +311,7 @@ struct ContentView: View {
     @State private var toolBusy = false
     @State private var toolError: String?
     @State private var hybridOutput: URL?
+    @State private var installerCatalog: MacInstallerCatalog?
     @State private var convertedFolder: URL?
     @State private var isTargeted = false
 
@@ -384,6 +385,7 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(minWidth: 680, minHeight: 500)
+        .sheet(item: $installerCatalog) { MacInstallerCatalogView(catalog: $0) }
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -466,6 +468,8 @@ struct ContentView: View {
                 if r.hasISO9660 && r.hasUDF && !r.hasApplePartitionMap && r.partitions.isEmpty {
                     HStack {
                         Button("Build Bootable Hybrid Copy…") { buildHybridCopy() }
+                            .disabled(toolBusy)
+                        Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
                             .disabled(toolBusy)
                         if let hybridOutput {
                             Button("Show Hybrid Copy in Finder") {
@@ -576,6 +580,22 @@ struct ContentView: View {
             guard currentURL == source, !consoleMode else { return }
             switch outcome {
             case .success(let plan): macRepair = plan
+            case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
+    private func browseAnthologyInstallers() {
+        guard let volume = selectFolder("Choose Mounted Anthology Volume") else { return }
+        toolBusy = true
+        toolError = nil
+        Task {
+            defer { toolBusy = false }
+            let result = await Task.detached(priority: .utility) {
+                try MacInstallerCatalog.scan(volume)
+            }.result
+            switch result {
+            case .success(let catalog): installerCatalog = catalog
             case .failure(let error): toolError = error.localizedDescription
             }
         }

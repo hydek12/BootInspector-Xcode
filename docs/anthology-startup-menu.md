@@ -33,3 +33,11 @@ The staging tool copies the installer data and resource forks and preserves Find
 ## UTM verification
 
 A cold boot in the **classic mac OS boot test** Quadra 800 VM opened the chooser automatically. Both System 7.5.3 install documents reached their welcome and destination screens. Mac OS 8.1 reached its welcome screen. The VM used a read-only optical image and no installation was started. The original anthology's SHA-256 remained `9fb87983adad19bf0b31a259cb0dde086949b506a488ff5595f439fe1bcce182`.
+
+## Browse the full disc inventory in BootInspector
+
+Mount the original anthology image in macOS and open the original image file in BootInspector's **Mac OS** mode. Click **Browse Anthology Installers** and choose the mounted anthology volume or its **Releases** folder. Pick a release and language, then use **Export Media** to copy its folder, including multi-disc sets, for use in an emulator. The original disc is read-only.
+
+On Disk 1, the browser found 166 release and language entries with 1,055 nonempty files across 11 release labels. That includes the nested Greek System 7.0.1.1 set, Norwegian System 7.1.1, and the System 7.5.5 update. The inventory indicates that media files are present. A launch or install has not been verified for every set. The Mac OS 8.1 launcher in the startup chooser comes from the separate boot donor rather than the anthology's empty Mac OS 8.1 placeholders.
+
+The UTM startup chooser still contains the three verified launch entries listed above. Floppy sets require disk switching. The larger archived images need format handling and target-machine compatibility checks before they can be launched from a guest menu.
