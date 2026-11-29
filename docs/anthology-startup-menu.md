@@ -19,8 +19,8 @@ BootInspector converts checksum-valid Disk Copy 4.2 floppies to raw sector image
 Build hfsutils 3.2.6 separately. Set `LIBHFS` to the built libhfs directory and use fresh paths for the staged donor and the final hybrid. The staging tools run from the repository. They take the app's exported selection as input.
 
 ```sh
-cc -O2 -I "$LIBHFS" scripts/stage-classic-installer-menu.c \
-  "$LIBHFS/libhfs.a" -o /tmp/stage-classic-installer-menu
+cc -O2 -iquote "$LIBHFS" scripts/stage-classic-installer-menu.c \
+  "$LIBHFS/libhfs.a" -framework CoreFoundation -o /tmp/stage-classic-installer-menu
 python3 scripts/stage-anthology-selection.py /tmp/stage-classic-installer-menu \
   "$PREPARED_MEDIA" "$DONOR" "$DONOR_COPY"
 ```
@@ -35,7 +35,7 @@ For a floppy set, choose the first install disk in a compatible emulator's flopp
 
 **Prepare Selected Media** names files by release and language. For multi-disk sets it also retains the disk's original name. A raw image can contain installer files and still lack a bootable CD layout. Use **Build Bootable Optical Copy** for a single classic HFS installer volume. Choose an existing optical image that boots the target Mac. BootInspector keeps the donor's startup system on a separate copy, stages the chosen installer on that same HFS volume, and names the result with the release and language. Attach the file ending **Bootable Optical.iso** to UTM's CD/DVD drive. At startup open the version and language and then launch the installer.
 
-Floppy sets and HFS+ installer volumes continue to use the prepared-media workflow. Optical export requires the separately executed classic HFS staging helper. Build it from the pinned hfsutils 3.2.6 archive with `sh scripts/bundle-classic-hfs-stager.sh APP HFSUTILS_SOURCE_TAR`. Include that exact source archive, the staging C source and build script, and the GPL notices alongside any distributed build that includes this helper.
+Floppy sets continue to use the prepared-media workflow. For HFS+ installer media such as Mac OS 7.6.1 US English, **Prepare Selected Media** can decode a compressed NDIF image into a mountable disk image. Open it read-only in macOS and choose **Build from Mounted Installer** after the HFS+ notice. Select the mounted volume's **Software Installers** folder and a compatible bootable donor. This import keeps the install files and resource forks and omits the other folders elsewhere on the source volume. For the US English 7.6.1 disc, open the Installer application in the Mac OS 7.6 folder directly to avoid the older donor Installer. The disc also contains the separate Mac OS 7.6.1 Update folder. Optical export requires the separately executed classic HFS staging helper. Build it from the pinned hfsutils 3.2.6 archive with `sh scripts/bundle-classic-hfs-stager.sh APP HFSUTILS_SOURCE_TAR`. Include that exact source archive, the staging C source and build script, and the GPL notices alongside any distributed build that includes this helper.
 
 ## UTM verification
 

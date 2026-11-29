@@ -82,6 +82,7 @@ struct MacInstallerCatalogView: View {
     @State private var selection: Set<URL> = []
     @State private var error: String?
     @State private var exporting = false
+    @State private var needsMountedInstaller = false
 
     private var releases: [String] {
         Array(Set(catalog.entries.map(\.release))).sorted {
@@ -113,6 +114,10 @@ struct MacInstallerCatalogView: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
+            if needsMountedInstaller {
+                Button("Build from Mounted Installer…") { export(optical: true, useMountedInstaller: true) }
+                    .disabled(exporting || selection.count != 1)
+            }
             HStack {
                 Button("Select All") { selection = Set(catalog.entries.map(\.id)) }
                 Button("Clear Selection") { selection.removeAll() }
@@ -126,13 +131,30 @@ struct MacInstallerCatalogView: View {
             }
             .disabled(exporting)
         }
+        .onChange(of: selection) {
+            error = nil
+            needsMountedInstaller = false
+        }
         .interactiveDismissDisabled(exporting)
         .padding()
         .frame(minWidth: 640, minHeight: 400)
     }
 
-    private func export(optical: Bool = false) {
+    private func export(optical: Bool = false, useMountedInstaller: Bool = false) {
         let selected = catalog.entries.filter { selection.contains($0.id) }
+        let mounted: URL?
+        if useMountedInstaller {
+            let picker = NSOpenPanel()
+            picker.canChooseFiles = false
+            picker.canChooseDirectories = true
+            picker.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+            picker.prompt = "Choose Software Installers"
+            picker.message = "Choose the Software Installers folder on the mounted, read-only image for this selection."
+            guard picker.runModal() == .OK, let folder = picker.url else { return }
+            mounted = folder
+        } else {
+            mounted = nil
+        }
         let donor: URL?
         if optical {
             let picker = NSOpenPanel()
@@ -160,11 +182,18 @@ struct MacInstallerCatalogView: View {
                     if sourceScope { root.stopAccessingSecurityScopedResource() }
                     if targetScope { destination.stopAccessingSecurityScopedResource() }
                 }
-                return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor)
+                return try ClassicInstallerMedia.prepare(selected, in: destination, opticalDonor: donor, mountedInstaller: mounted)
             }.result
             switch result {
             case .success(let output): NSWorkspace.shared.activateFileViewerSelecting([output])
-            case .failure(let failure): error = failure.localizedDescription
+            case .failure(let failure):
+                let subject = selected.count == 1 ? selected.first.map { "\($0.release) · \($0.language)" } : nil
+                let message = failure.localizedDescription
+                error = subject.map { "Couldn’t export \($0). \(message)" } ?? message
+                if let opticalFailure = failure as? MacInstallerOpticalImage.Failure,
+                   case .mountedInstallerRequired = opticalFailure {
+                    needsMountedInstaller = true
+                }
             }
         }
     }

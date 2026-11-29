@@ -125,7 +125,7 @@ nonisolated enum ClassicInstallerMedia {
 
 extension ClassicInstallerMedia {
     static func prepare(_ entries: [MacInstallerCatalog.Entry], in destination: URL,
-                        opticalDonor: URL? = nil) throws -> URL {
+                        opticalDonor: URL? = nil, mountedInstaller: URL? = nil) throws -> URL {
         let fm = FileManager.default
         let single = entries.count == 1 ? entries.first : nil
         if opticalDonor != nil, single?.media.count != 1 {
@@ -166,7 +166,8 @@ extension ClassicInstallerMedia {
                 if let opticalDonor {
                     let iso = staging.appendingPathComponent("\(title) - Bootable Optical.iso")
                     try MacInstallerOpticalImage.build(donor: opticalDonor, installer: prepared,
-                                                       release: entry.release, language: entry.language, destination: iso)
+                                                       release: entry.release, language: entry.language, destination: iso,
+                                                       mountedInstaller: mountedInstaller)
                 }
             }
         }
@@ -213,6 +214,16 @@ extension ClassicInstallerMedia {
             } catch {
                 try FileManager.default.removeItem(at: raw)
                 throw error
+            }
+            let handle = try FileHandle(forReadingFrom: raw)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: 1024)
+            if let signature = try handle.read(upToCount: 2),
+               ["H+", "HX"].contains(String(decoding: signature, as: UTF8.self)) {
+                let mountable = target.deletingPathExtension().appendingPathExtension("dmg")
+                try FileManager.default.moveItem(at: raw, to: mountable)
+                try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: mountable.path)
+                return mountable
             }
             return raw
         }

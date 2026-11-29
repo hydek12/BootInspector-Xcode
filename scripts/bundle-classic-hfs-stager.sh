@@ -21,7 +21,7 @@ test "$(printf '%s' "$archs" | wc -w | tr -d ' ')" = 1
 flags="-arch $archs -O2 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types"
 (cd "$src" && CC=clang CFLAGS="$flags" ./configure && make)
 helper="$app/Contents/MacOS/stage-classic-installer-menu"
-clang -arch "$archs" -O2 -I "$src/libhfs" "$root/scripts/stage-classic-installer-menu.c" "$src/libhfs/libhfs.a" -o "$helper"
+clang -arch "$archs" -O2 -iquote "$src/libhfs" "$root/scripts/stage-classic-installer-menu.c" "$src/libhfs/libhfs.a" -framework CoreFoundation -o "$helper"
 cat > "$scratch/entitlements.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
