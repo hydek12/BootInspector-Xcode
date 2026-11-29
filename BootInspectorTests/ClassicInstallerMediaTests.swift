@@ -76,4 +76,20 @@ struct ClassicInstallerMediaTests {
         #expect(mount.installerFolder(granted: volume.appendingPathComponent("CD Extras")) == nil)
         #expect(mount.installerFolder(granted: URL(fileURLWithPath: "/Volumes/Other/Software Installers")) == nil)
     }
+
+    @Test func blocksUpdateOnlyCatalogEntriesAsPrimaryOpticalInstallers() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        let image = try fixture.write("installer.img", Data(count: 512))
+        let update = MacInstallerCatalog.Entry(release: "7.5.5 Update", language: "US English",
+                                               folder: fixture.folder, media: [image])
+        let international = MacInstallerCatalog.Entry(release: "7.6.1", language: "International",
+                                                      folder: fixture.folder, media: [image])
+        #expect(!update.canBuildOptical)
+        #expect(international.canBuildOptical)
+        #expect(throws: MacHybridImage.Failure.self) {
+            try ClassicInstallerMedia.prepare([update], in: fixture.folder, opticalDonor: image)
+        }
+        #expect(FileManager.default.fileExists(atPath: try ClassicInstallerMedia.prepare([update], in: fixture.folder).path))
+    }
 }

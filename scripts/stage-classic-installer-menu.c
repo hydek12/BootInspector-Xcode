@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "hfs.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
@@ -94,11 +95,39 @@ static void transfer(hfsvol *source, hfsvol *target, const char *from,
     check(hfs_close(input) == 0 && hfs_close(output) == 0, "Close files", to);
 }
 
-static void add_installer(hfsvol *target, const char *volume, const char *folder)
+enum update_policy { keep_all, omit_updates, separate_updates };
+
+static int update_name(const char *name)
+{
+    for (const char *word = name; *word; ++word) {
+        if (word != name && word[-1] != ' ' && word[-1] != '-') continue;
+        if (strncasecmp(word, "update", 6)) continue;
+        char next = word[6];
+        if (next == '\0' || next == ' ' || next == '-' || next == '.') return 1;
+        if ((next == 'r' || next == 'R' || next == 's' || next == 'S') &&
+            (word[7] == '\0' || word[7] == ' ' || word[7] == '-')) return 1;
+    }
+    return 0;
+}
+
+static const char *root_destination(hfsvol *target, const char *folder, const char *updates,
+                                    const char *name, enum update_policy policy)
+{
+    if (policy == keep_all || !update_name(name)) return folder;
+    if (policy == omit_updates) return NULL;
+    hfsdirent metadata;
+    if (hfs_stat(target, updates, &metadata) != 0)
+        check(errno == ENOENT && hfs_mkdir(target, updates) == 0, "Create Updates folder", updates);
+    return updates;
+}
+
+static void add_installer(hfsvol *target, const char *volume, const char *folder,
+                          const char *updates, enum update_policy policy)
 {
     hfsvol *source = hfs_mount(volume, 0, HFS_MODE_RDONLY);
     check(source != NULL, "Mount installer read-only", volume);
     check(hfs_mkdir(target, folder) == 0, "Create language folder", folder);
+    int primary_items = 0;
     hfsdir *root = hfs_opendir(source, ":");
     check(root != NULL, "Open installer root", volume);
     for (;;) {
@@ -109,13 +138,20 @@ static void add_installer(hfsvol *target, const char *volume, const char *folder
             break;
         }
         if (item.fdflags & HFS_FNDR_ISINVISIBLE) continue;
+        const char *parent = root_destination(target, folder, updates, item.name, policy);
+        if (!parent) continue;
+        if (parent == folder) ++primary_items;
         int is_folder = (item.flags & HFS_ISDIR) != 0;
         char file[1024], destination[1024];
         join(file, sizeof file, ":", item.name, is_folder);
-        join(destination, sizeof destination, folder, item.name, is_folder);
+        join(destination, sizeof destination, parent, item.name, is_folder);
         transfer(source, target, file, destination, &item);
     }
     check(hfs_closedir(root) == 0 && hfs_umount(source) == 0, "Close installer", volume);
+    if (policy != keep_all && primary_items == 0) {
+        fprintf(stderr, "This volume contains only update media. Select a base system installer.\n");
+        exit(1);
+    }
 }
 
 #ifdef __APPLE__
@@ -147,9 +183,11 @@ static void copy_mounted_fork(hfsfile *out, const char *path, int resource)
     check(fclose(in) == 0, "Close mounted file fork", path);
 }
 
-static void import_mounted_folder(hfsvol *target, const char *source, const char *to)
+static void import_mounted_folder(hfsvol *target, const char *source, const char *to,
+                                  const char *updates, enum update_policy policy)
 {
     check(hfs_mkdir(target, to) == 0, "Create mounted installer folder", to);
+    int primary_items = 0;
     DIR *directory = opendir(source);
     check(directory != NULL, "Open mounted installer folder", source);
     for (;;) {
@@ -168,10 +206,13 @@ static void import_mounted_folder(hfsvol *target, const char *source, const char
         struct stat info;
         check(lstat(path, &info) == 0, "Read mounted item", path);
         if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) continue;
+        const char *parent = root_destination(target, to, updates, file->d_name, policy);
+        if (!parent) continue;
+        if (parent == to) ++primary_items;
         mounted_name(name, file->d_name);
-        join(destination, sizeof destination, to, name, S_ISDIR(info.st_mode));
+        join(destination, sizeof destination, parent, name, S_ISDIR(info.st_mode));
         if (S_ISDIR(info.st_mode)) {
-            import_mounted_folder(target, path, destination);
+            import_mounted_folder(target, path, destination, NULL, keep_all);
             continue;
         }
         unsigned char metadata[32];
@@ -198,6 +239,10 @@ static void import_mounted_folder(hfsvol *target, const char *source, const char
         check(hfs_close(out) == 0, "Close mounted installer file", destination);
     }
     check(closedir(directory) == 0, "Close mounted installer folder", source);
+    if (policy != keep_all && primary_items == 0) {
+        fprintf(stderr, "This folder contains only update media. Select a base system installer.\n");
+        exit(1);
+    }
 }
 #endif
 
@@ -221,6 +266,14 @@ static void add_external_media(hfsvol *target, const char *folder)
 
 int main(int argc, char **argv)
 {
+    enum update_policy policy = keep_all;
+    if (argc == 6 && !strcmp(argv[5], "omit-updates")) {
+        policy = omit_updates;
+        --argc;
+    } else if (argc == 6 && !strcmp(argv[5], "separate-updates")) {
+        policy = separate_updates;
+        --argc;
+    }
     if (argc < 5 || (argc - 2) % 3 != 0) {
         fprintf(stderr, "Usage: %s WRITABLE_DONOR_COPY [VERSION LANGUAGE HFS_IMAGE|external|donor]...\n", argv[0]);
         return 2;
@@ -237,6 +290,7 @@ int main(int argc, char **argv)
     check(target != NULL, "Mount disposable donor copy", argv[1]);
     const char *startup = ":System Folder:Startup Items:";
     const char *menu = ":System Folder:Startup Items:Choose Mac OS Version:";
+    const char *updates = ":System Folder:Startup Items:Choose Mac OS Version:Updates:";
     hfsdirent existing;
     check(hfs_stat(target, menu, &existing) != 0 && errno == ENOENT, "Startup menu already exists:", menu);
     if (hfs_stat(target, startup, &existing) != 0) {
@@ -269,11 +323,11 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
             struct stat info;
             if (stat(source, &info) == 0 && S_ISDIR(info.st_mode)) {
-                import_mounted_folder(target, source, language);
+                import_mounted_folder(target, source, language, updates, policy);
                 continue;
             }
 #endif
-            add_installer(target, source, language);
+            add_installer(target, source, language, updates, policy);
         }
     }
     hfsdirent menu_entry;

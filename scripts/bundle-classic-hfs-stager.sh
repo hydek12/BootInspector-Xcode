@@ -19,7 +19,7 @@ src="$scratch/hfsutils-3.2.6"
 archs=$(lipo -archs "$app/Contents/MacOS/BootInspector")
 test "$(printf '%s' "$archs" | wc -w | tr -d ' ')" = 1
 flags="-arch $archs -O2 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types"
-(cd "$src" && CC=clang CFLAGS="$flags" ./configure && make)
+(cd "$src" && CC=clang CFLAGS="$flags" ./configure && make -C libhfs)
 helper="$app/Contents/MacOS/stage-classic-installer-menu"
 clang -arch "$archs" -O2 -iquote "$src/libhfs" "$root/scripts/stage-classic-installer-menu.c" "$src/libhfs/libhfs.a" -framework CoreFoundation -o "$helper"
 cat > "$scratch/entitlements.plist" <<'PLIST'
