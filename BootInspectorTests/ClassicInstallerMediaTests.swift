@@ -3,6 +3,54 @@ import Testing
 @testable import BootInspector
 
 struct ClassicInstallerMediaTests {
+    @Test func recognizesBothAnthologyEditionsAndMatchesTheirMounts() throws {
+        let original = try #require(AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__99_DISK_1"))
+        let later = try #require(AnthologyDisc(volumeID: "mac_os_anthology__00_disk_1   "))
+        #expect(original.mountedName == "Mac OS Anthology '99 Disk 1")
+        #expect(later.mountedName == "Mac OS Anthology '00 Disk 1")
+        func mounted(_ name: String) -> URL {
+            URL(fileURLWithPath: "/Volumes/" + name, isDirectory: true)
+        }
+        #expect(original.matchesMount(mounted(original.mountedName)))
+        #expect(later.matchesMount(mounted(later.mountedName + " 1")))
+        #expect(!later.matchesMount(mounted(original.mountedName)))
+        #expect(!later.matchesMount(mounted(later.mountedName + " Backup")))
+        for edition in ["99", "00"] {
+            for disc in 1...4 {
+                let identified = AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__\(edition)_DISK_\(disc)")
+                #expect(identified?.mountedName == "Mac OS Anthology '\(edition) Disk \(disc)")
+            }
+        }
+        #expect(AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__00_DISK_10") == nil)
+        #expect(AnthologyDisc(volumeID: "OTHER_MAC_OS_INSTALLER") == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_ANTHOLOGY_FIXTURES"] != nil))
+    func catalogsBothAnthologyDiscsAndPreparesMacOS85() throws {
+        let samples = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_ANTHOLOGY_FIXTURES"])
+            .split(separator: "|")
+        #expect(samples.count == 4)
+        guard samples.count == 4 else { return }
+        for (index, release) in ["7.6.1", "Mac OS 8.5"].enumerated() {
+            let image = URL(fileURLWithPath: String(samples[index * 2]))
+            let mount = URL(fileURLWithPath: String(samples[index * 2 + 1]), isDirectory: true)
+            let report = try DiskImageInspector.inspect(url: image)
+            #expect(report.hasISO9660 && report.hasUDF && !report.hasApplePartitionMap)
+            let disc = try #require(AnthologyDisc(volumeID: report.isoVolumeID))
+            #expect(disc.matchesMount(mount))
+            let catalog = try MacInstallerCatalog.scan(mount)
+            let entry = try #require(catalog.entries.first { $0.release == release && $0.language == "US English" })
+            #expect(entry.canBuildOptical)
+            if index == 1 {
+                let fixture = try DiscFixture()
+                defer { fixture.remove() }
+                let prepared = try ClassicInstallerMedia.prepare([entry], in: fixture.folder)
+                let output = prepared.appendingPathComponent("Mac OS 8.5/US-US English/Mac OS 8.5 - US English.dmg")
+                #expect(try ClassicInstallerMedia.hasHFSPlusVolume(output))
+            }
+        }
+    }
+
     @Test func adcOverlappingCopyAndTruncation() throws {
         let encoded = Data([0x80, 0x41, 0x04, 0x00])
         #expect(try ClassicInstallerMedia.adc(encoded, size: 5) == Data(repeating: 0x41, count: 5))
