@@ -5,21 +5,21 @@ import UniformTypeIdentifiers
 // MARK: - Binary Data Helpers
 
 extension Data {
-    func readUInt16BE(at offset: Int) -> UInt16? {
-        guard offset >= 0, offset + 2 <= count else { return nil }
+    nonisolated func readUInt16BE(at offset: Int) -> UInt16? {
+        guard offset >= 0, offset <= count - 2 else { return nil }
         return (UInt16(self[offset]) << 8) | UInt16(self[offset + 1])
     }
 
-    func readUInt32BE(at offset: Int) -> UInt32? {
-        guard offset >= 0, offset + 4 <= count else { return nil }
+    nonisolated func readUInt32BE(at offset: Int) -> UInt32? {
+        guard offset >= 0, offset <= count - 4 else { return nil }
         return (UInt32(self[offset]) << 24) |
                (UInt32(self[offset + 1]) << 16) |
                (UInt32(self[offset + 2]) << 8) |
                UInt32(self[offset + 3])
     }
 
-    func readASCII(at offset: Int, length: Int) -> String {
-        guard offset >= 0, offset + length <= count else { return "" }
+    nonisolated func readASCII(at offset: Int, length: Int) -> String {
+        guard offset >= 0, length >= 0, offset <= count, length <= count - offset else { return "" }
         let slice = self[offset..<(offset + length)]
         let trimmed = slice.prefix { $0 != 0 }
         return String(bytes: trimmed, encoding: .ascii)?
@@ -29,7 +29,7 @@ extension Data {
 
 // MARK: - Inspection Models
 
-struct PartitionRecord: Identifiable {
+nonisolated struct PartitionRecord: Identifiable {
     let id: Int              // 1-based partition number (matches OpenBIOS cd:X)
     let name: String
     let type: String
@@ -38,11 +38,16 @@ struct PartitionRecord: Identifiable {
     let byteOffset: UInt64
     let byteSize: UInt64
     let hfsStatus: String?
-    let isBlessed: Bool
     let blessedFolderID: UInt32?
+    let bootFinding: MacBootCatalog.Finding?
+
+    var hasVerifiedBootFiles: Bool {
+        if case .verified = bootFinding { return true }
+        return false
+    }
 }
 
-struct ImageReport {
+nonisolated struct ImageReport {
     let fileName: String
     let fileSize: UInt64
     let hasDriverDescriptorMap: Bool
@@ -60,7 +65,7 @@ struct ImageReport {
 
 // MARK: - Binary Image Parser
 
-struct DiskImageInspector {
+nonisolated struct DiskImageInspector {
     static func inspect(url: URL) throws -> ImageReport {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
@@ -80,9 +85,12 @@ struct DiskImageInspector {
         let ddmBlockSize = hasDDM ? (headerData.readUInt16BE(at: 2) ?? 512) : 512
 
         // 2. Check ISO-9660 Primary Volume Descriptor at offset 0x8000 (32768)
-        let isoMagic = headerData.readASCII(at: 0x8001, length: 5)
-        let hasISO = (isoMagic == "CD001")
-        let isoVolID = hasISO ? headerData.readASCII(at: 0x8028, length: 32) : ""
+        let volumeOffset = [0x8000, 16 * 2352 + 16, 16 * 2352 + 24, 16 * 2448 + 16,
+                            16 * 2448 + 24, 16 * 2336 + 8].first {
+            headerData.readASCII(at: $0 + 1, length: 5) == "CD001"
+        }
+        let hasISO = volumeOffset != nil
+        let isoVolID = volumeOffset.map { headerData.readASCII(at: $0 + 40, length: 32) } ?? ""
 
         // 3. Detect Apple Partition Map ("PM" = 0x504D) at 512-byte or 2048-byte stride
         var apmStride = 0
@@ -114,14 +122,14 @@ struct DiskImageInspector {
                 let byteSize = UInt64(pBlockCount) * UInt64(apmStride)
 
                 var hfsStatus: String? = nil
-                var isBlessed = false
                 var blessedID: UInt32? = nil
+                var bootFinding: MacBootCatalog.Finding?
 
                 if pType == "Apple_HFS" || pType == "Apple_HFSX" {
-                    let result = inspectHFSPartition(handle: handle, partitionOffset: byteOffset, fileSize: fileSize)
+                    let result = inspectHFSPartition(handle: handle, partitionOffset: byteOffset, partitionSize: byteSize, fileSize: fileSize)
                     hfsStatus = result.summary
-                    isBlessed = result.isBlessed
                     blessedID = result.blessedDirID
+                    bootFinding = result.finding
                 }
 
                 partitions.append(PartitionRecord(
@@ -133,14 +141,14 @@ struct DiskImageInspector {
                     byteOffset: byteOffset,
                     byteSize: byteSize,
                     hfsStatus: hfsStatus,
-                    isBlessed: isBlessed,
-                    blessedFolderID: blessedID
+                    blessedFolderID: blessedID,
+                    bootFinding: bootFinding
                 ))
             }
         }
 
         // 4. Generate Bootability Verdict
-        let blessedPartitions = partitions.filter { $0.isBlessed }
+        let verifiedPartition = partitions.first(where: \.hasVerifiedBootFiles)
         let hfsPartitions = partitions.filter { $0.type == "Apple_HFS" || $0.type == "Apple_HFSX" }
 
         let verdictTitle: String
@@ -148,15 +156,22 @@ struct DiskImageInspector {
         let isBootablePPC: Bool
         var suggestedCmd: String? = nil
 
-        if let firstBlessed = blessedPartitions.first {
+        if let partition = verifiedPartition {
             isBootablePPC = true
-            verdictTitle = "BOOTABLE MAC PPC IMAGE"
-            verdictDetail = "Valid Apple Partition Map found with a blessed System Folder (CNID \(firstBlessed.blessedFolderID ?? 0)) on Partition \(firstBlessed.id) (\(firstBlessed.name)). OpenBIOS should locate \\\\:tbxi automatically."
-            suggestedCmd = "boot cd:\(firstBlessed.id),\\\\:tbxi"
+            verdictTitle = "CLASSIC MAC PPC BOOT FILES VERIFIED"
+            verdictDetail = partition.bootFinding?.detail ?? ""
+            suggestedCmd = "boot cd:\(partition.id),\\:tbxi"
         } else if !hfsPartitions.isEmpty {
             isBootablePPC = false
-            verdictTitle = "UNBLESSED HFS VOLUME (LIKELY TO HANG)"
-            verdictDetail = "Found an Apple_HFS partition, but its Master Directory Block reports Blessed Folder ID = 0. OpenBIOS will fail at cdrom:,\\\\:tbxi unless the System Folder is blessed."
+            let finding = hfsPartitions.compactMap(\.bootFinding).first { finding in
+                switch finding {
+                case .missingBlessing, .staleBlessing: true
+                default: false
+                }
+            }
+            verdictTitle = finding == nil ? "CLASSIC MAC PPC BOOT UNVERIFIED" : "SYSTEM FOLDER BLESSING NEEDS ATTENTION"
+            verdictDetail = (finding ?? hfsPartitions.first?.bootFinding)?.detail ??
+                hfsPartitions.first?.hfsStatus ?? "The Mac boot metadata could not be verified."
         } else if hasISO && !hasAPM {
             isBootablePPC = false
             verdictTitle = "PC / ISO-9660 ONLY — NOT BOOTABLE ON PPC"
@@ -184,47 +199,57 @@ struct DiskImageInspector {
         )
     }
 
-    private static func inspectHFSPartition(handle: FileHandle, partitionOffset: UInt64, fileSize: UInt64) -> (summary: String, isBlessed: Bool, blessedDirID: UInt32?) {
+    private static func inspectHFSPartition(handle: FileHandle, partitionOffset: UInt64, partitionSize: UInt64, fileSize: UInt64)
+        -> (summary: String, blessedDirID: UInt32?, finding: MacBootCatalog.Finding?) {
         // Volume Header / Master Directory Block sits 1024 bytes into the partition
         let mdbOffset = partitionOffset + 1024
-        guard mdbOffset + 512 <= fileSize else {
-            return ("Partition truncated past EOF", false, nil)
+        guard partitionOffset <= fileSize, partitionSize <= fileSize - partitionOffset,
+              partitionSize >= 1536 else {
+            return ("Partition truncated past EOF", nil, nil)
         }
 
         do {
             try handle.seek(toOffset: mdbOffset)
-            guard let block = try handle.read(upToCount: 512), block.count >= 120 else {
-                return ("Unable to read Volume Header", false, nil)
+            guard var block = try handle.read(upToCount: 512), block.count == 512 else {
+                return ("Unable to read Volume Header", nil, nil)
             }
 
-            let sig = block.readUInt16BE(at: 0) ?? 0
-
-            if sig == 0x4244 {
-                // Classic HFS ("BD"): drFndrInfo[0] (blessed System Folder DirID) is at offset 86 (0x56)
-                let blessedDirID = block.readUInt32BE(at: 86) ?? 0
-                let volNameLen = Int(block[36])
-                let volName = volNameLen > 0 && volNameLen <= 27
-                    ? block.readASCII(at: 37, length: volNameLen)
-                    : "HFS Volume"
-                if blessedDirID > 0 {
-                    return ("HFS Standard (\"\(volName)\") — Blessed System DirID: \(blessedDirID)", true, blessedDirID)
-                } else {
-                    return ("HFS Standard (\"\(volName)\") — NOT Blessed (DirID: 0)", false, 0)
+            var volumeOffset = partitionOffset
+            var volumeSize = partitionSize
+            var signature = block.readUInt16BE(at: 0) ?? 0
+            var wrapped = false
+            if signature == 0x4244, let embedded = block.readUInt16BE(at: 124), [0x482B, 0x4858].contains(embedded) {
+                let allocationSize = UInt64(block.readUInt32BE(at: 20) ?? 0)
+                let allocationStart = UInt64(block.readUInt16BE(at: 28) ?? 0) * 512
+                let start = allocationStart + UInt64(block.readUInt16BE(at: 126) ?? 0) * allocationSize
+                let length = UInt64(block.readUInt16BE(at: 128) ?? 0) * allocationSize
+                guard allocationSize > 0, allocationSize.isMultiple(of: 512),
+                      start <= partitionSize, length >= 1536, length <= partitionSize - start else {
+                    return ("Invalid HFS wrapper extent", nil, nil)
                 }
-            } else if sig == 0x482B || sig == 0x4858 {
-                // HFS+ ("H+") or HFSX ("HX"): finderInfo[0] (blessed System Folder CNID) is at offset 80 (0x50)
-                let formatLabel = (sig == 0x4858) ? "HFSX" : "HFS+"
-                let blessedDirID = block.readUInt32BE(at: 80) ?? 0
-                if blessedDirID > 0 {
-                    return ("\(formatLabel) Extended — Blessed System CNID: \(blessedDirID)", true, blessedDirID)
-                } else {
-                    return ("\(formatLabel) Extended — NOT Blessed (CNID: 0)", false, 0)
+                volumeOffset += start
+                volumeSize = length
+                try handle.seek(toOffset: volumeOffset + 1024)
+                guard let embeddedHeader = try handle.read(upToCount: 512), embeddedHeader.count == 512,
+                      embeddedHeader.readUInt16BE(at: 0) == embedded else {
+                    return ("Missing embedded HFS Plus header", nil, nil)
                 }
-            } else {
-                return (String(format: "Unknown HFS signature (0x%04X)", sig), false, nil)
+                block = embeddedHeader
+                signature = embedded
+                wrapped = true
             }
+            let isClassic = signature == 0x4244
+            guard isClassic || signature == 0x482B || signature == 0x4858 else {
+                return (String(format: "Unknown HFS signature (0x%04X)", signature), nil, nil)
+            }
+            let format = isClassic ? "HFS Standard" : signature == 0x4858 ? "HFSX" : "HFS+"
+            let label = wrapped ? "\(format) in HFS wrapper" : format
+            let blessedID = block.readUInt32BE(at: isClassic ? 92 : 80) ?? 0
+            let finding = MacBootCatalog.inspect(handle: handle, header: block, offset: volumeOffset,
+                                                 length: volumeSize, blessedID: blessedID)
+            return ("\(label) · recorded folder ID \(blessedID)", blessedID, finding)
         } catch {
-            return ("I/O error reading partition header", false, nil)
+            return ("I/O error reading partition header", nil, nil)
         }
     }
 }
@@ -246,6 +271,7 @@ struct ContentView: View {
     private var consoleMode: Bool { mode != .macOS }
     @State private var psReport: PlayStationReport?
     @State private var currentURL: URL?
+    @State private var detectedFormat: String?
     @State private var trackFolder: URL?
     @State private var inspection: Task<Void, Never>?
     @State private var hashes: [Int: String] = [:]
@@ -254,17 +280,17 @@ struct ContentView: View {
     @State private var biosMatches: [PlayStationTools.BIOS]?
     @State private var alundraProfile = false
     @State private var cueRepair: PlayStationTools.CueRepair?
-    @State private var batch: [PlayStationTools.BatchRecord]?
+    @State private var macRepair: MacBlessingRepair.Plan?
+    @State private var batch: [PlayStationTools.ScanEntry]?
+    @State private var selectedDisc: URL?
+    @State private var scanTask: Task<Void, Never>?
+    @State private var gameDB: PlayStationCatalog?
+    @State private var discDAT: PlayStationCatalog?
     @State private var sectorSummary: CDSectorIntegrity.Summary?
     @State private var toolBusy = false
     @State private var toolError: String?
     @State private var convertedFolder: URL?
     @State private var isTargeted = false
-
-    private let playStationExtensions: Set<String> = [
-        "cue", "chd", "ccd", "m3u", "m3u8", "mds", "mdf", "toc", "nrg",
-        "gdi", "pbp", "ecm", "cso", "zso", "isz", "dax", "raw", "2352", "2448"
-    ]
 
     var body: some View {
         VStack(spacing: 16) {
@@ -278,10 +304,13 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                if consoleMode {
-                    Button(toolBusy ? "Working…" : "Scan Library…") { scanLibrary() }
-                        .disabled(toolBusy)
+                Menu("Catalogs") {
+                    Button("Load DuckStation GameDB…") { loadCatalog(gameDB: true) }
+                    Button("Load Redump DAT…") { loadCatalog(gameDB: false) }
                 }
+                .disabled(toolBusy)
+                Button(toolBusy ? "Working…" : "Scan Library…") { scanLibrary() }
+                    .disabled(toolBusy)
                 Button("Open Image...") {
                     pickFile()
                 }
@@ -299,7 +328,14 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
 
-            if inspecting {
+            if let batch, !batch.isEmpty {
+                discSelection(batch)
+            }
+
+            if scanTask != nil {
+                ProgressView("Scanning disc images…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if inspecting {
                 ProgressView("Reading disc image…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if consoleMode, let psReport {
@@ -326,12 +362,6 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(minWidth: 680, minHeight: 500)
-        .sheet(isPresented: Binding(get: { cueRepair != nil }, set: { if !$0 { cueRepair = nil } })) {
-            if let cueRepair { cueRepairSheet(cueRepair) }
-        }
-        .sheet(isPresented: Binding(get: { batch != nil }, set: { if !$0 { batch = nil } })) {
-            if let batch { batchSheet(batch) }
-        }
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -342,10 +372,10 @@ struct ContentView: View {
             Image(systemName: "opticaldisc")
                 .font(.system(size: 44))
                 .foregroundColor(isTargeted ? .accentColor : .secondary)
-            Text(consoleMode ? "Drop a \(mode.rawValue) disc image here" : "Drop a Mac OS .iso, .toast, or .img file here")
+            Text("Drop disc images or a folder here")
                 .font(.title3)
                 .fontWeight(.medium)
-            Text(consoleMode ? "Open CUE/BIN, raw images, ISO, CHD, CloneCD, or a disc playlist." : "Checks Block 0 DDM, Apple Partition Map (APM), ISO-9660 descriptors, and HFS/HFS+ System Folder blessing")
+            Text("BootInspector detects Mac OS, ISO 9660, PlayStation, and Sega Saturn images.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -432,7 +462,7 @@ struct ContentView: View {
                                             .font(.system(.caption, design: .monospaced))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(part.isBlessed ? Color.green.opacity(0.2) : Color.secondary.opacity(0.15))
+                                            .background(part.hasVerifiedBootFiles ? Color.green.opacity(0.2) : Color.secondary.opacity(0.15))
                                             .cornerRadius(4)
                                     }
 
@@ -442,13 +472,17 @@ struct ContentView: View {
 
                                     if let hfs = part.hfsStatus {
                                         HStack(spacing: 6) {
-                                            Image(systemName: part.isBlessed ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                                .foregroundColor(part.isBlessed ? .green : .red)
+                                            Image(systemName: part.hasVerifiedBootFiles ? "checkmark.circle.fill" : "questionmark.circle")
+                                                .foregroundColor(part.hasVerifiedBootFiles ? .green : .secondary)
                                             Text(hfs)
                                                 .font(.caption)
                                                 .fontWeight(.medium)
                                         }
                                         .padding(.top, 2)
+                                    }
+                                    if let finding = part.bootFinding {
+                                        Text(finding.detail).font(.caption).foregroundStyle(.secondary)
+                                        macRepairControls(for: part.id, finding: finding)
                                     }
                                 }
                                 .padding(8)
@@ -459,6 +493,79 @@ struct ContentView: View {
                         .padding(4)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func macRepairControls(for partitionID: Int, finding: MacBootCatalog.Finding) -> some View {
+        if let plan = macRepair, plan.partitionID == partitionID {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Repair preview").font(.subheadline.bold())
+                Text("Set the startup folder to \(plan.folder.name) (CNID \(plan.folder.id)).")
+                Text("Current startup ID \(plan.currentID) · Classic Mac OS ID \(plan.classicID)")
+                Text("Both HFS+ volume headers will be updated in the new image.")
+                HStack {
+                    Button("Cancel") { macRepair = nil }.disabled(toolBusy)
+                    Button("Save Repaired Image…") { saveMacRepair(plan) }.disabled(toolBusy)
+                }
+            }
+            .padding(.vertical, 6)
+        } else {
+            switch finding {
+            case .missingBlessing(let folders), .staleBlessing(let folders):
+                Menu("Preview Blessing Repair") {
+                    ForEach(folders, id: \.id) { folder in
+                        Button("\(folder.name) (CNID \(folder.id))") { previewMacRepair(partitionID, folderID: folder.id) }
+                    }
+                }
+                .disabled(toolBusy)
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    private func previewMacRepair(_ partitionID: Int, folderID: UInt32) {
+        guard let source = currentURL else { return }
+        let folder = trackFolder
+        toolBusy = true
+        toolError = nil
+        macRepair = nil
+        Task {
+            defer { toolBusy = false }
+            let outcome = await Task.detached(priority: .utility) {
+                let scope = folder?.startAccessingSecurityScopedResource() ?? false
+                defer { if scope { folder?.stopAccessingSecurityScopedResource() } }
+                return try MacBlessingRepair.preview(source, partitionID: partitionID, folderID: folderID)
+            }.result
+            guard currentURL == source, !consoleMode else { return }
+            switch outcome {
+            case .success(let plan): macRepair = plan
+            case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveMacRepair(_ plan: MacBlessingRepair.Plan) {
+        guard let source = currentURL else { return }
+        let name = source.deletingPathExtension().lastPathComponent + " (repaired)"
+        let filename = source.pathExtension.isEmpty ? name : name + "." + source.pathExtension
+        guard let target = exportDestination(filename, directory: source.deletingLastPathComponent()) else { return }
+        let folder = trackFolder
+        toolBusy = true
+        toolError = nil
+        Task {
+            defer { toolBusy = false }
+            let outcome = await Task.detached(priority: .utility) {
+                let scope = folder?.startAccessingSecurityScopedResource() ?? false
+                defer { if scope { folder?.stopAccessingSecurityScopedResource() } }
+                try MacBlessingRepair.saveCopy(of: source, to: target, plan: plan)
+            }.result
+            guard currentURL == source, !consoleMode else { return }
+            switch outcome {
+            case .success: open(url: target)
+            case .failure(let error): toolError = error.localizedDescription
             }
         }
     }
@@ -477,32 +584,94 @@ struct ContentView: View {
 
     private func pickFile() {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
         panel.allowedContentTypes = [.item]
-        if panel.runModal() == .OK, let url = panel.url {
-            open(url: url)
-        }
+        guard panel.runModal() == .OK else { return }
+        if panel.urls.count == 1, let url = panel.url { open(url: url) }
+        else if !panel.urls.isEmpty { scanSelection(panel.urls) }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first else { return false }
-        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-            guard let url else { return }
-            DispatchQueue.main.async {
-                open(url: url)
+        let files = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !files.isEmpty else { return false }
+        let pending = DispatchGroup()
+        var urls: [Int: URL] = [:]
+        for (index, provider) in files.enumerated() {
+            pending.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                DispatchQueue.main.async {
+                    if let url, url.isFileURL { urls[index] = url }
+                    pending.leave()
+                }
             }
+        }
+        pending.notify(queue: .main) {
+            let selection = urls.keys.sorted().compactMap { urls[$0] }
+            if selection.count == 1, let file = selection.first { open(url: file) }
+            else if !selection.isEmpty { scanSelection(selection) }
+            else { toolError = "The dropped files could not be opened." }
         }
         return true
     }
 
-    private func open(url: URL) {
-        currentURL = url
-        trackFolder = nil
-        if playStationExtensions.contains(url.pathExtension.lowercased()), !consoleMode {
-            mode = .playStation
+    private func open(url: URL, from entry: PlayStationTools.ScanEntry? = nil) {
+        inspection?.cancel()
+        if entry == nil {
+            scanTask?.cancel()
+            if scanTask != nil { toolBusy = false }
+            scanTask = nil
+            batch = nil
         }
-        analyze(url: url)
+        selectedDisc = entry?.id
+        currentURL = nil
+        psReport = nil
+        report = nil
+        cueRepair = nil
+        macRepair = nil
+        inspecting = true
+        errorMessage = nil
+        toolError = nil
+        let folder = entry?.accessFolder
+        trackFolder = folder
+        inspection = Task {
+            do {
+                let (image, type) = try await Task.detached(priority: .userInitiated) {
+                    let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+                    let fileScoped = url.startAccessingSecurityScopedResource()
+                    defer {
+                        if scoped { folder?.stopAccessingSecurityScopedResource() }
+                        if fileScoped { url.stopAccessingSecurityScopedResource() }
+                    }
+                    let image = entry == nil ? PlayStationInspector.preferredCue(for: url) ?? url : url
+                    return (image, try DiscImageType.detect(image))
+                }.value
+                guard !Task.isCancelled else { return }
+                if type == .folder {
+                    inspecting = false
+                    scanSelection([url])
+                    return
+                }
+                currentURL = image
+                detectedFormat = nil
+                let usePlayStation: Bool
+                switch type {
+                case .playStation(let format):
+                    detectedFormat = format
+                    usePlayStation = true
+                case .mac, .iso9660: usePlayStation = false
+                case .unknown: usePlayStation = consoleMode
+                case .folder: return
+                }
+                if !usePlayStation { mode = .macOS }
+                else if mode == .macOS { mode = .playStation }
+                analyze(url: image)
+            } catch {
+                guard !Task.isCancelled else { return }
+                inspecting = false
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func analyze(url: URL, detectConsole: Bool = true) {
@@ -511,6 +680,7 @@ struct ContentView: View {
         toolError = nil
         convertedFolder = nil
         alundraProfile = false
+        macRepair = nil
         psReport = nil
         report = nil
         hashes = [:]
@@ -519,12 +689,13 @@ struct ContentView: View {
         if consoleMode {
             inspecting = true
             let folder = trackFolder
+            let format = detectedFormat
             inspection = Task {
                 do {
                     let result = try await Task.detached(priority: .userInitiated) {
                         let scoped = folder?.startAccessingSecurityScopedResource() ?? false
                         defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
-                        return try PlayStationInspector.inspect(url)
+                        return try PlayStationInspector.inspect(url, detectedFormat: format)
                     }.value
                     guard !Task.isCancelled else { return }
                     presentConsole(result, detectConsole: detectConsole)
@@ -535,11 +706,23 @@ struct ContentView: View {
                 inspecting = false
             }
         } else {
-            inspecting = false
-            do {
-                report = try DiskImageInspector.inspect(url: url)
-            } catch {
-                errorMessage = "Failed to inspect image: \(error.localizedDescription)"
+            inspecting = true
+            let folder = trackFolder
+            inspection = Task {
+                let worker = Task.detached(priority: .userInitiated) {
+                    let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+                    defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
+                    return try DiskImageInspector.inspect(url: url)
+                }
+                let result = await withTaskCancellationHandler {
+                    await worker.result
+                } onCancel: { worker.cancel() }
+                guard !Task.isCancelled else { return }
+                inspecting = false
+                switch result {
+                case .success(let image): report = image
+                case .failure(let error): errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -594,11 +777,7 @@ struct ContentView: View {
                     if scoped { folder?.stopAccessingSecurityScopedResource() }
                     if imageScope { report.file.stopAccessingSecurityScopedResource() }
                 }
-                var result: [Int: String] = [:]
-                for track in report.tracks where track.frames != nil {
-                    result[track.id] = try PlayStationInspector.sha1(track)
-                }
-                return result
+                return try PlayStationInspector.trackHashes(report)
             }
             do {
                 let result = try await withTaskCancellationHandler {
@@ -724,17 +903,69 @@ struct ContentView: View {
         }
     }
 
-    private func scanLibrary() {
-        guard let folder = selectFolder("Scan Disc Library") else { return }
+    private func loadCatalog(gameDB isGameDB: Bool) {
+        let panel = NSOpenPanel()
+        panel.prompt = "Load Catalog"
+        panel.allowedContentTypes = (isGameDB ? ["yaml", "yml"] : ["xml", "dat"])
+            .compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
         toolBusy = true
         toolError = nil
         Task {
             defer { toolBusy = false }
             do {
-                batch = try await Task.detached(priority: .utility) {
-                    try PlayStationTools.scanLibrary(folder)
-                }.value
+                let catalog = try await Task.detached(priority: .utility) { try PlayStationCatalog(url: url) }.value
+                guard isGameDB == !catalog.discs.isEmpty else {
+                    throw PlayStationInspector.InspectionError("Choose the load command that matches this catalog format.")
+                }
+                if isGameDB { gameDB = catalog } else { discDAT = catalog }
             } catch { toolError = error.localizedDescription }
+        }
+    }
+
+    private func scanLibrary() {
+        guard let folder = selectFolder("Scan Disc Library") else { return }
+        scanSelection([folder])
+    }
+
+    private func scanSelection(_ urls: [URL]) {
+        guard !toolBusy || scanTask != nil else {
+            toolError = "Wait for the current library tool to finish."
+            return
+        }
+        scanTask?.cancel()
+        inspection?.cancel()
+        inspecting = false
+        errorMessage = nil
+        toolError = nil
+        let gameDB = gameDB
+        let dat = discDAT
+        toolBusy = true
+        scanTask = Task {
+            let worker = Task.detached(priority: .utility) {
+                try PlayStationTools.scanEntries(urls, gameDB: gameDB, dat: dat)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.result
+            } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            scanTask = nil
+            toolBusy = false
+            switch result {
+            case .success(let entries):
+                batch = entries
+                if let entry = PlayStationTools.initialScanEntry(entries) {
+                    open(url: entry.file, from: entry)
+                } else {
+                    selectedDisc = nil
+                    currentURL = nil
+                    report = nil
+                    psReport = nil
+                    toolError = "No disc images were found."
+                }
+            case .failure(let error):
+                toolError = error.localizedDescription
+            }
         }
     }
 
@@ -756,7 +987,7 @@ struct ContentView: View {
         }
     }
 
-    private func cueRepairSheet(_ repair: PlayStationTools.CueRepair) -> some View {
+    private func cueRepairPreview(_ repair: PlayStationTools.CueRepair) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Preview CUE Repair").font(.headline)
             infoRow("Missing file", repair.originalName)
@@ -781,8 +1012,7 @@ struct ContentView: View {
                         do {
                             try repair.data.write(to: destination, options: .withoutOverwriting)
                             cueRepair = nil
-                            currentURL = destination
-                            analyze(url: destination)
+                            open(url: destination)
                         } catch {
                             toolError = error.localizedDescription
                             cueRepair = nil
@@ -791,7 +1021,7 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(20).frame(minWidth: 470)
+        .padding(6)
         .textSelection(.enabled)
     }
 
@@ -802,47 +1032,42 @@ struct ContentView: View {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    private func batchSheet(_ batch: [PlayStationTools.BatchRecord]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Console Disc Library Scan").font(.headline)
-            Text("\(batch.count) entries · \(batch.filter(\.bootVerified).count) verified boot entries")
-                .font(.subheadline)
-            List(batch, id: \.path) { entry in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.path).lineLimit(1)
-                    Text([entry.serial ?? entry.format, entry.region, "\(entry.tracks) tracks"].joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                    ForEach(Array(entry.notes.enumerated()), id: \.offset) { note in
-                        Text(note.element).font(.caption).foregroundStyle(.secondary)
+    private func discSelection(_ entries: [PlayStationTools.ScanEntry]) -> some View {
+        HStack {
+            if entries.count > 1 {
+                Picker("Disc", selection: Binding(get: { selectedDisc }, set: { id in
+                    guard id != selectedDisc, let entry = entries.first(where: { $0.id == id }) else { return }
+                    open(url: entry.file, from: entry)
+                })) {
+                    ForEach(entries) { item in
+                        Text(item.record.path).tag(Optional(item.id))
                     }
                 }
+                .accessibilityIdentifier("disc-selection")
             }
-            HStack {
-                Spacer()
-                Button("Close") { self.batch = nil }
-                Button("Export CSV…") {
-                    guard let url = exportDestination("Console Disc Library.csv") else { return }
-                    do {
-                        try PlayStationTools.batchCSV(batch).write(to: url, atomically: true, encoding: .utf8)
-                    } catch {
-                        toolError = error.localizedDescription
-                        self.batch = nil
-                    }
-                }
-                Button("Export JSON…") {
-                    guard let url = exportDestination("Console Disc Library.json") else { return }
-                    do {
-                        let encoder = JSONEncoder()
-                        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                        try encoder.encode(batch).write(to: url, options: .atomic)
-                    } catch {
-                        toolError = error.localizedDescription
-                        self.batch = nil
-                    }
-                }
+            Spacer()
+            Menu("Export Scan") {
+                Button("CSV…") { exportScan(entries, asJSON: false) }
+                Button("JSON…") { exportScan(entries, asJSON: true) }
             }
+            .fixedSize()
         }
-        .padding(20).frame(minWidth: 620, minHeight: 440)
+    }
+
+    private func exportScan(_ entries: [PlayStationTools.ScanEntry], asJSON: Bool) {
+        let records = entries.map(\.record)
+        guard let url = exportDestination(asJSON ? "Disc Image Scan.json" : "Disc Image Scan.csv") else { return }
+        do {
+            if asJSON {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(records).write(to: url, options: .atomic)
+            } else {
+                try PlayStationTools.batchCSV(records).write(to: url, atomically: true, encoding: .utf8)
+            }
+        } catch {
+            toolError = error.localizedDescription
+        }
     }
 
     private func playStationReportView(_ report: PlayStationReport) -> some View {
@@ -895,7 +1120,11 @@ struct ContentView: View {
                             }
                             infoRow("ISO 9660 volume", report.volume ?? "Unavailable")
                             infoRow("Boot path", report.bootPath ?? "Unavailable")
-                            infoRow("SBI companion", report.hasSBI ? "Present" : "Not found or inaccessible")
+                            let assessment = PlayStationTools.assess(report, gameDB: gameDB, dat: discDAT, hashes: hashes)
+                            infoRow("SBI companion", assessment.sbi)
+                            infoRow("LibCrypt", assessment.libCrypt)
+                            if let title = assessment.title { infoRow("Catalog title", title) }
+                            if let match = assessment.match { infoRow("Catalog match", match) }
                             if report.hasSUB { infoRow("SUB companion", "Present") }
                             if let details = report.bootDetails { infoRow("PS-X EXE", details) }
                         }
@@ -903,12 +1132,16 @@ struct ContentView: View {
                     .textSelection(.enabled)
                     .padding(6)
                 }
+                if let cueRepair, cueRepair.source == report.file {
+                    GroupBox { cueRepairPreview(cueRepair) }
+                }
                 if !report.members.isEmpty {
                     GroupBox("Playlist discs") {
                         VStack(alignment: .leading) {
                             ForEach(Array(report.members.enumerated()), id: \.offset) { member in
                                 Button("Disc \(member.offset + 1) · \(member.element.lastPathComponent)") {
                                     currentURL = member.element
+                                    detectedFormat = nil
                                     analyze(url: member.element)
                                 }
                             }
@@ -944,11 +1177,10 @@ struct ContentView: View {
                                 Button("Export Verified CHD…") { convertCue(report, makeCHD: true) }
                                     .disabled(toolBusy)
                             }
-                            if ["CUE", "CCD", "TOC", "GDI"].contains(report.format) {
+                            if ["CUE", "CCD", "MDS", "TOC", "GDI"].contains(report.format) {
                                 Button("Grant Track Folder Access…") { grantTrackFolder(for: report.file) }
                             }
-                            if !["CHD", "TOC", "NRG", "GDI", "ECM", "CSO", "ZSO"].contains(report.format),
-                               report.tracks.contains(where: { $0.frames != nil }) {
+                            if report.tracks.contains(where: { $0.storedByteCount != nil }) {
                                 Button(verifying ? "Hashing…" : "Calculate Track SHA-1") { verifyTracks(report) }
                                     .disabled(verifying)
                             }
