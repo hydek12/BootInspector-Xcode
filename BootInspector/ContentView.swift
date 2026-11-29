@@ -278,7 +278,7 @@ struct ContentView: View {
     @State private var verifying = false
     @State private var inspecting = false
     @State private var biosMatches: [PlayStationTools.BIOS]?
-    @State private var alundraProfile = false
+    @State private var firmwareProfile: PlayStationTools.FirmwareProfile = .regional
     @State private var cueRepair: PlayStationTools.CueRepair?
     @State private var macRepair: MacBlessingRepair.Plan?
     @State private var batch: [PlayStationTools.ScanEntry]?
@@ -679,7 +679,7 @@ struct ContentView: View {
         errorMessage = nil
         toolError = nil
         convertedFolder = nil
-        alundraProfile = false
+        if firmwareProfile == .alundra { firmwareProfile = .regional }
         macRepair = nil
         psReport = nil
         report = nil
@@ -1099,17 +1099,26 @@ struct ContentView: View {
                                 infoRow(key, report.regions[key] ?? "")
                             }
                             infoRow("Region-matched BIOS", report.bios)
-                            if report.serial == "SLES-01135" {
-                                Toggle("Use Alundra Recompiled firmware profile", isOn: $alundraProfile)
-                                if alundraProfile {
-                                    infoRow("Required firmware", "SCPH-5552 · exact SHA-256 match")
+                            Picker("Firmware profile", selection: $firmwareProfile) {
+                                Text(PlayStationTools.FirmwareProfile.regional.rawValue)
+                                    .tag(PlayStationTools.FirmwareProfile.regional)
+                                Text(PlayStationTools.FirmwareProfile.beetle.rawValue)
+                                    .tag(PlayStationTools.FirmwareProfile.beetle)
+                                if report.serial == "SLES-01135" {
+                                    Text(PlayStationTools.FirmwareProfile.alundra.rawValue)
+                                        .tag(PlayStationTools.FirmwareProfile.alundra)
                                 }
+                            }
+                            if firmwareProfile == .alundra {
+                                infoRow("Required firmware", "SCPH-5552 · exact SHA-256 match")
+                            }
+                            if firmwareProfile == .beetle {
+                                infoRow("Firmware", "SCPH-5500 / 5501 / 5502 by region")
+                                infoRow("Optional PSP firmware", "PSXONPSP660.bin · enable Override BIOS")
                             }
                             Button("Scan BIOS Folder…") { scanBIOS() }.disabled(toolBusy)
                             if let biosMatches {
-                                let matches = alundraProfile
-                                    ? biosMatches.filter { $0.sha256 == PlayStationTools.alundraBIOS }
-                                    : biosMatches.filter { $0.region == report.region }
+                                let matches = biosMatches.filter { firmwareProfile.matches($0, region: report.region) }
                                 if matches.isEmpty {
                                     Text("No matching known BIOS in the selected folder.").font(.caption)
                                 } else {

@@ -63,14 +63,39 @@ nonisolated enum PlayStationTools {
         return ([header] + rows).joined(separator: "\r\n") + "\r\n"
     }
 
+    enum FirmwareProfile: String {
+        case regional = "Regional examples"
+        case beetle = "Beetle PSX / HW"
+        case alundra = "Alundra Recompiled"
+
+        func matches(_ bios: BIOS, region: String) -> Bool {
+            switch self {
+            case .regional:
+                bios.region == region
+            case .beetle:
+                bios.sha256 == PlayStationTools.beetlePSP || bios.sha256 == Self.beetleRegional[region]
+            case .alundra:
+                bios.sha256 == PlayStationTools.alundraBIOS
+            }
+        }
+
+        private static let beetleRegional = [
+            "Japan / NTSC-J": "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb",
+            "North America / NTSC-U/C": "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef",
+            "Europe / PAL": PlayStationTools.alundraBIOS
+        ]
+    }
+
     private static let firmware: [String: (model: String, region: String)] = [
         "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb": ("SCPH-5500", "Japan / NTSC-J"),
         "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef": ("SCPH-5501", "North America / NTSC-U/C"),
         "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09": ("SCPH-5502 / SCPH-5552", "Europe / PAL"),
         "42e4124be7623e2e28b1db0d8d426539646faee49d74b71166d8ba5bd7c472ed": ("SCPH-1001", "North America / NTSC-U/C"),
-        "aca9cbfa974b933646baad6556a867eca9b81ce65d8af343a7843f7775b9ffc8": ("SCPH-101", "North America / NTSC-U/C")
+        "aca9cbfa974b933646baad6556a867eca9b81ce65d8af343a7843f7775b9ffc8": ("SCPH-101", "North America / NTSC-U/C"),
+        beetlePSP: ("PSXONPSP660 · Override BIOS", "Region-free")
     ]
 
+    static let beetlePSP = "cbe758e1c8ece593c8e14ce1e8b3436428a01c608032a02613b3a4b442b4d712"
     static let alundraBIOS = "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09"
 
     static func scanBIOS(in folder: URL) throws -> [BIOS] {
