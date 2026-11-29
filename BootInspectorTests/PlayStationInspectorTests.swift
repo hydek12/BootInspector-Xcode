@@ -83,7 +83,7 @@ struct PlayStationInspectorTests {
         #expect(missing.warnings.contains { $0.contains("Missing or unreadable track file") })
     }
 
-    @Test func readsCloneCDAndRejectsScrambledData() throws {
+    @Test func readsCloneCDAndLeavesIncorrectScrambleFlagUnverified() throws {
         let fixture = try DiscFixture()
         defer { fixture.remove() }
         _ = try fixture.write("disc.img", DiscFixture.raw(DiscFixture.playStationISO()))
@@ -93,7 +93,9 @@ struct PlayStationInspectorTests {
         #expect(report.bootValid)
         #expect(report.hasSUB)
         let scrambled = try fixture.write("disc.ccd", ccd.replacingOccurrences(of: "Scrambled=0", with: "Scrambled=1"))
-        #expect(throws: PlayStationInspector.InspectionError.self) { try PlayStationInspector.inspect(scrambled) }
+        let mismarked = try PlayStationInspector.inspect(scrambled)
+        #expect(mismarked.tracks.first?.scrambled == true)
+        #expect(!mismarked.bootValid)
     }
 
     @Test func opensLocalPlaylistMembersAndIgnoresRemoteURLs() throws {
