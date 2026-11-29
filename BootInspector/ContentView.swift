@@ -1177,7 +1177,7 @@ struct ContentView: View {
                                 Button("Export Verified CHD…") { convertCue(report, makeCHD: true) }
                                     .disabled(toolBusy)
                             }
-                            if ["CUE", "CCD", "TOC", "GDI"].contains(report.format) {
+                            if ["CUE", "CCD", "MDS", "TOC", "GDI"].contains(report.format) {
                                 Button("Grant Track Folder Access…") { grantTrackFolder(for: report.file) }
                             }
                             if report.tracks.contains(where: { $0.storedByteCount != nil }) {

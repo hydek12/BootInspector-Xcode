@@ -302,7 +302,7 @@ nonisolated enum PlayStationTools {
                 }
                 let sidecars = relativeRoot == nil ? nil : (companions[PlayStationInspector.Companions.key(for: file)] ?? .init())
                 let report = try PlayStationInspector.inspect(file, companions: sidecars, detectedFormat: format)
-                if ["CUE", "CCD"].contains(report.format) {
+                if ["CUE", "CCD", "MDS"].contains(report.format) {
                     backing.formUnion(report.tracks.map { $0.file.standardizedFileURL })
                 }
                 var hashes: [Int: String] = [:]

@@ -6,6 +6,7 @@ nonisolated struct PlayStationTrack: Identifiable, Sendable {
     let type: String
     let file: URL
     let sectorBytes: Int?
+    var byteOffset: UInt64?
     var cueFileType: String?
     var index00: Int?
     var index01: Int?
@@ -19,7 +20,7 @@ nonisolated struct PlayStationTrack: Identifiable, Sendable {
     var storedByteCount: Int? {
         guard completeSectors, let sectorBytes else { return nil }
         if let chdFrames { return chdFrames.count * sectorBytes }
-        guard index01 != nil, let frames else { return nil }
+        guard byteOffset != nil || index01 != nil, let frames else { return nil }
         return (frames + storedPregap) * sectorBytes
     }
 
@@ -128,10 +129,11 @@ nonisolated enum PlayStationInspector {
             return report
         case "ecm":
             return try inspectECM(url, container: report)
-        case "pbp", "cso", "zso", "isz", "dax", "mds":
-            let guidance = kind == "mds" ? "Open the companion MDF to inspect its data track, or convert MDS/MDF to CUE/BIN to preserve the track layout." :
-                "Decode or convert the image to CUE/BIN or CHD before inspection."
+        case "pbp", "cso", "zso", "isz", "dax":
+            let guidance = "Decode or convert the image to CUE/BIN or CHD before inspection."
             throw InspectionError("\(kind.uppercased()) container. \(guidance)")
+        case "mds":
+            report.tracks = try MDSDescriptor.tracks(in: url)
         case "ccd":
             try readCloneCD(url, report: &report)
         case "cue":
@@ -349,6 +351,15 @@ nonisolated enum PlayStationInspector {
                     report.warnings.append("Missing or unreadable track file: \(track.file.lastPathComponent). Grant access to its containing folder if needed.")
                 }
             }
+            if let offset = track.byteOffset, let stride = track.sectorBytes, let frames = track.frames {
+                if let size = fileSizes[track.file], offset + UInt64(frames * stride) > UInt64(size) {
+                    report.warnings.append("Track \(track.id) has invalid or truncated sector boundaries.")
+                    report.tracks[i].frames = nil
+                } else if fileSizes[track.file] == nil {
+                    report.tracks[i].frames = nil
+                }
+                continue
+            }
             guard let size = fileSizes[track.file], let stride = track.sectorBytes,
                   let begin = track.index01, begin >= 0, (track.index00 ?? begin) >= 0,
                   (track.index00 ?? begin) <= begin else {
@@ -405,8 +416,9 @@ nonisolated enum PlayStationInspector {
     }
 
     private static func sector(_ handle: FileHandle, track: PlayStationTrack, block: Int) throws -> Data {
-        let seek = ((track.index01 ?? 0) + block) * (track.sectorBytes ?? 2048) + payloadOffset(track.type)
-        try handle.seek(toOffset: UInt64(seek))
+        let stride = track.sectorBytes ?? 2048
+        let start = track.byteOffset ?? UInt64((track.index01 ?? 0) * stride)
+        try handle.seek(toOffset: start + UInt64(block * stride + payloadOffset(track.type)))
         return try handle.read(upToCount: 2048) ?? Data()
     }
 
@@ -708,14 +720,14 @@ nonisolated enum PlayStationInspector {
     }
 
     static func sha1(_ track: PlayStationTrack) throws -> String {
-        guard let index = track.index00 ?? track.index01, let frames = track.frames,
-              let stride = track.sectorBytes else { throw InspectionError("Track boundaries are unknown.") }
+        guard let frames = track.frames, let stride = track.sectorBytes,
+              let offset = track.byteOffset ?? (track.index00 ?? track.index01).map({ UInt64($0 * stride) }) else { throw InspectionError("Track boundaries are unknown.") }
         let url = track.file
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        try file.seek(toOffset: UInt64(index * stride))
+        try file.seek(toOffset: offset)
         var remaining = (frames + track.storedPregap) * stride
         var hash = Insecure.SHA1()
         while remaining > 0 {

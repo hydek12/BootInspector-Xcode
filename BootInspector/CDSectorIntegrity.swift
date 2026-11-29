@@ -110,19 +110,20 @@ nonisolated enum CDSectorIntegrity {
 
     static func supports(_ track: PlayStationTrack) -> Bool {
         track.type.hasPrefix("MODE") && (track.sectorBytes == 2352 || track.sectorBytes == 2448)
-            && track.index01 != nil && track.frames != nil
+            && (track.index01 != nil || track.byteOffset != nil) && track.frames != nil
     }
 
     static func scan(_ tracks: [PlayStationTrack]) throws -> Summary {
         var result = Summary()
         for track in tracks where supports(track) {
             try Task.checkCancellation()
-            guard let stride = track.sectorBytes, let index = track.index01, let frames = track.frames else { continue }
+            guard let stride = track.sectorBytes, let frames = track.frames,
+                  let offset = track.byteOffset ?? track.index01.map({ UInt64($0 * stride) }) else { continue }
             let scoped = track.file.startAccessingSecurityScopedResource()
             defer { if scoped { track.file.stopAccessingSecurityScopedResource() } }
             let handle = try FileHandle(forReadingFrom: track.file)
             defer { try? handle.close() }
-            try handle.seek(toOffset: UInt64(index * stride))
+            try handle.seek(toOffset: offset)
             var position = 0
             while position < frames {
                 try Task.checkCancellation()
