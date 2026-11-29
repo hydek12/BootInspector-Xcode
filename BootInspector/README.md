@@ -5,20 +5,28 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 ## Quick start
 
 1. Build and run `BootInspector.xcodeproj` in Xcode using the **BootInspector** scheme.
-2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. Opening a CUE, CHD, CCD, ECM, or playlist switches to console disc inspection automatically. Recognized boot data selects PlayStation or Sega Saturn.
+2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. BootInspector uses signatures and boot metadata to select the inspection mode. Drop files or a folder, or select multiple items in Open Image, to scan the selection and choose a report in the main window.
 3. If companion files are unreadable, use **Grant Track Folder Access** to authorize their folder. For playlists, use **Grant Playlist Folder Access**.
 
 ## Feature list
 
 | Area | Features |
 |---|---|
-| Classic Mac OS | Inspect Driver Descriptor Maps, ISO 9660 volume IDs, and Apple Partition Maps with 512- or 2,048-byte entries. Show partition names, types, offsets, and sizes. Read the blessed System Folder ID on HFS, HFS+, and HFSX. Show the structural PowerPC boot verdict and suggest an OpenBIOS boot command when a blessed partition is found. |
+| Classic Mac OS | Inspect Driver Descriptor Maps, ISO 9660 volume IDs, and Apple Partition Maps with 512- or 2,048-byte entries. Show partition names, types, offsets, and sizes. Read the blessed System Folder ID on HFS, HFS+, and HFSX. Show the structural PowerPC boot verdict and suggest an OpenBIOS boot command when a blessed partition has verified boot catalog entries. |
 | PlayStation | Read ISO 9660, SYSTEM.CNF, and the PS-X EXE header. Report the normalized game serial, boot path, executable validation, and region evidence from the boot serial and license area. Flag conflicting region evidence and show SBI or SUB companions where accessible. |
 | Sega Saturn | Identify the Saturn boot header in the first data sector. Show the disc title, product code, version, release date, disc number, and region codes. Flag CUE tracks using MP3 audio for Beetle Saturn or chdman. |
 | Track inspection | Show backing files, track modes, sector sizes, known starts and lengths, and pregaps. Calculate optional SHA-1 hashes for tracks with known stored boundaries. Verify EDC and ECC on supported raw data sectors and report mismatches and unchecked cases. |
 | BIOS tools | Show regional PlayStation BIOS examples and match known firmware by SHA-256 from a user-selected folder. For PAL Alundra Recompiled, select the exact SCPH-5552 profile when the disc serial is SLES-01135. |
 | CUE tools | Preview a repair for a missing PlayStation BIN and save a separate CUE. Decode MP3 audio to CD-quality PCM WAV, rewrite the FILE references, and export the CUE and its companion tracks together. Optionally build and verify a CHD. |
 | Library and playlists | Open individual discs from local M3U or M3U8 playlists and flag missing entries. Recursively scan a folder, group descriptors with their companion files, and export results as CSV or JSON. |
+
+## Classic Mac catalog and repair
+
+The PowerPC tbxi profile checks the catalog for System, Finder, and a tbxi boot file. It covers HFS, HFS+, HFSX, and HFS-wrapped HFS+ and reports catalog layouts requiring extents overflow records as unverified. For a missing or stale blessing on clean, unwrapped, non-journaled HFS+, **Preview Blessing Repair** checks candidate folders and startup-file metadata. **Save Repaired Image** writes and verifies a separate copy.
+
+## PlayStation catalogs and LibCrypt
+
+Use **Catalogs** to load a locally supplied DuckStation GameDB YAML or a Redump-compatible Logiqx DAT. The GameDB identifies titles and known LibCrypt flags by serial. **Calculate Track SHA-1** compares individual discs against ordered DAT track sizes and hashes, including native CD CHD tracks with comparable boundaries. **Scan Library** can compare eligible tracks automatically and includes catalog results in CSV and JSON. SBI structure is validated separately from declared SUB or CHD subchannel presence. SBI structural validation does not verify that the Q-channel records match the original disc.
 
 ## Image formats
 
@@ -31,7 +39,9 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 | TOC, NRG, GDI | Inspect by temporary conversion when the selected chdman supports the layout. |
 | ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
 | M3U / M3U8 | Inspect local playlist members individually. |
-| MDS, PBP, CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
+| MDS/MDF | Direct inspection for single-session version 1 CDs with one MDF file per track. Reports explicit track byte offsets, lengths, and pregaps, and reads supported data sectors for boot inspection. |
+| PBP | Direct boot inspection for unencrypted single-disc PlayStation EBOOT images with raw or deflated blocks. |
+| CSO, ZSO, ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
 
 ## Convert CUE audio or export a CHD
 

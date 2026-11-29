@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import BootInspector
@@ -32,6 +33,7 @@ struct CloneCDScramblingTests {
 
         var data = Data(count: 17 * 2352)
         data.replaceSubrange(16..<32, with: "SEGA SEGASATURN ".utf8)
+        let digest = Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
         CDSectorScrambling.toggle(&data, stride: 2352)
         data.append(Data(count: 2352))
         try data.write(to: img)
@@ -39,6 +41,7 @@ struct CloneCDScramblingTests {
         let report = try PlayStationInspector.inspect(ccd)
         #expect(report.saturn != nil)
         #expect(report.tracks.map(\.scrambled) == [true, false])
+        #expect(try PlayStationInspector.trackHashes(report)[1] == digest)
         #expect(try Data(contentsOf: img) == data)
     }
 }
