@@ -128,10 +128,11 @@ nonisolated enum CDSectorIntegrity {
             while position < frames {
                 try Task.checkCancellation()
                 let batch = min(frames - position, 256)
-                let data = try handle.read(upToCount: batch * stride) ?? Data()
+                var data = try handle.read(upToCount: batch * stride) ?? Data()
                 guard data.count == batch * stride else {
                     throw PlayStationInspector.InspectionError("Track \(track.id) ended during sector verification.")
                 }
+                if track.scrambled { CDSectorScrambling.toggle(&data, stride: stride) }
                 data.withUnsafeBytes { raw in
                     let bytes = raw.bindMemory(to: UInt8.self)
                     for i in 0..<batch {

@@ -34,7 +34,7 @@ Use **Catalogs** to load a locally supplied DuckStation GameDB YAML or a Redump-
 |---|---|
 | Mac OS ISO, IMG, TOAST, CDR | Raw disc structure and partition boot metadata. Compressed DMG and NDIF containers may need conversion first. |
 | CUE/BIN, BIN, IMG, ISO, raw MDF | Console boot and track information. Standalone data images omit companion tracks and layout information from a CUE. Recognized raw layouts include 2,352-byte sectors and 2,448-byte sectors with subchannel data. |
-| CloneCD CCD/IMG/SUB | Unscrambled data sectors, audio track boundaries, and SUB presence. |
+| CloneCD CCD/IMG/SUB | Data sectors, audio track boundaries, and SUB presence. Data marked scrambled is descrambled for boot and sector integrity checks. SHA-1 reports the stored bytes. |
 | CHD v5 | CD track metadata. Read boot data directly with bundled libchdr, or choose **Inspect With chdman** for the extraction fallback. The batch scanner uses the native decoder when available. |
 | TOC, NRG, GDI | Inspect by temporary conversion when the selected chdman supports the layout. |
 | ECM | Reconstruct raw sectors temporarily and validate the ECM checksum before inspection. |
