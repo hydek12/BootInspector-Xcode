@@ -42,7 +42,8 @@ Use **Catalogs** to load a locally supplied DuckStation GameDB YAML or a Redump-
 | MDS/MDF | Direct inspection for single-session version 1 CDs with one MDF file per track. Reports explicit track byte offsets, lengths, and pregaps, and reads supported data sectors for boot inspection. |
 | PBP | Direct boot inspection for unencrypted single-disc PlayStation EBOOT images with raw or deflated blocks. |
 | CSO, ZSO | Direct inspection of version 1 compressed ISO files with 2,048-byte blocks. |
-| ISZ, DAX | Format-specific guidance. Open a supported companion image or convert the container first. |
+| ISZ | Single-file, unencrypted version 1 images with 2,048-byte sectors. Supports stored, zero, zlib and bzip2 chunks. Convert encrypted or split images to ISO first. |
+| DAX | Versions 0 and 1 with zlib or stored frames and 2,048-byte sectors. |
 
 ## Convert CUE audio or export a CHD
 

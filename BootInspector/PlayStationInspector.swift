@@ -130,18 +130,28 @@ nonisolated enum PlayStationInspector {
             return report
         case "ecm":
             return try inspectECM(url, container: report)
-        case "cso", "zso":
-            let image = try CompressedISO(url)
+        case "cso", "zso", "isz", "dax":
+            let frames: Int
+            let readSector: (Int) throws -> Data
+            if kind == "cso" || kind == "zso" {
+                let image = try CompressedISO(url)
+                frames = image.frames
+                readSector = image.sector
+            } else {
+                let image = try LegacyCompressedISO(url, format: kind)
+                frames = image.frames
+                readSector = image.sector
+            }
             report.size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             let track = PlayStationTrack(id: 1, type: "MODE1/2048", file: url, sectorBytes: 2048,
-                                         start: 0, frames: image.frames)
+                                         start: 0, frames: frames)
             report.tracks = [track]
-            if let saturn = try SaturnBootHeader(image.sector(0)) {
+            if let saturn = try SaturnBootHeader(readSector(0)) {
                 report.saturn = saturn
                 return report
             }
-            if let descriptor = try volumeDescriptor(frames: image.frames, readSector: image.sector) {
-                try inspectFilesystem(track: track, descriptor: descriptor, report: &report, readSector: image.sector)
+            if let descriptor = try volumeDescriptor(frames: frames, readSector: readSector) {
+                try inspectFilesystem(track: track, descriptor: descriptor, report: &report, readSector: readSector)
             }
             if report.bootPath == nil { report.warnings.append("No PlayStation boot entry was found in the compressed ISO.") }
             if report.region == "Conflicting evidence" { report.warnings.append("The boot serial and license area indicate different regions.") }
@@ -159,9 +169,6 @@ nonisolated enum PlayStationInspector {
             if report.bootPath == nil { report.warnings.append("No PlayStation boot entry was found in the PBP disc.") }
             if report.region == "Conflicting evidence" { report.warnings.append("The boot serial and license area indicate different regions.") }
             return report
-        case "isz", "dax":
-            let guidance = "Decode or convert the image to CUE/BIN or CHD before inspection."
-            throw InspectionError("\(kind.uppercased()) container. \(guidance)")
         case "mds":
             report.tracks = try MDSDescriptor.tracks(in: url)
         case "ccd":
