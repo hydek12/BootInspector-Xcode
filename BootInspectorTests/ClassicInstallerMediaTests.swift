@@ -137,6 +137,31 @@ struct ClassicInstallerMediaTests {
         #expect(mount.installerFolder(granted: URL(fileURLWithPath: "/Volumes/Other/Software Installers")) == nil)
     }
 
+    @MainActor
+    @Test func localizedOpticalInstallerRetainsAccessToItsLauncherFolder() {
+        let volume = URL(fileURLWithPath: "/Volumes/German Installer", isDirectory: true)
+        let mount = MacInstallerMount(volume: volume)
+        let german = MacInstallerCatalog.Entry(release: "Mac OS 9.1", language: "German", folder: volume, media: [])
+        let folder = mount.exportFolder(for: german)
+        #expect(folder == volume.appendingPathComponent("Mac OS 9.1", isDirectory: true))
+        #expect(mount.installerFolder(granted: volume, exporting: folder) == folder)
+        #expect(mount.installerFolder(granted: folder, exporting: folder) == folder)
+        #expect(mount.installerFolder(granted: volume.appendingPathComponent("CD Extras"), exporting: folder) == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_OPTICAL_DONORS"] != nil))
+    func recognizes68KAndPowerPCOpticalDonorStartupVolumes() throws {
+        let paths = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_OPTICAL_DONORS"])
+            .split(separator: "|")
+        #expect(paths.count == 2)
+        for path in paths {
+            let report = try DiskImageInspector.inspect(url: URL(fileURLWithPath: String(path)))
+            #expect(report.hasDriverDescriptorMap && report.apmBlockStride == 512)
+            let startup = try #require(report.partitions.first { $0.type == "Apple_HFS" })
+            #expect(startup.hasVerifiedBootFiles || startup.startup68K != nil)
+        }
+    }
+
     @Test func blocksUpdateOnlyCatalogEntriesAsPrimaryOpticalInstallers() throws {
         let fixture = try DiscFixture()
         defer { fixture.remove() }

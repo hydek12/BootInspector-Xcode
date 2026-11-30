@@ -208,12 +208,12 @@ struct MacInstallerCatalogView: View {
                         mount = currentMount
                         currentMount.remember(scratch: work)
                         try Task.checkCancellation()
-                        let folder = currentMount.installerFolder
+                        let folder = currentMount.exportFolder(for: entry)
                         do {
                             _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
                             mountedInstaller = folder
                         } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile || failure.code == .fileNoSuchFile {
-                            throw MacHybridImage.Failure("The mounted installer does not contain a Software Installers folder.")
+                            throw MacHybridImage.Failure("The mounted image is missing the expected installer folder: \(folder.lastPathComponent).")
                         } catch {
                             exportStatus = "Grant access to the mounted installer folder."
                             let picker = NSOpenPanel()
@@ -222,17 +222,17 @@ struct MacInstallerCatalogView: View {
                             picker.directoryURL = folder
                             picker.title = "Allow Access to Installer Files"
                             picker.prompt = "Allow and Continue"
-                            picker.message = "Click Allow and Continue in Software Installers, or select the temporary installer volume itself."
+                            picker.message = "Click Allow and Continue in the installer folder, or select its temporary volume."
                             while true {
                                 guard let grant = await session.choose(picker) else { exportStatus = "Export canceled."; return }
-                                if let selectedFolder = currentMount.installerFolder(granted: grant) {
+                                if let selectedFolder = currentMount.installerFolder(granted: grant, exporting: folder) {
                                     if grant.startAccessingSecurityScopedResource() { installerScope = grant }
                                     _ = try FileManager.default.contentsOfDirectory(atPath: selectedFolder.path)
                                     mountedInstaller = selectedFolder
                                     break
                                 }
                                 picker.directoryURL = folder
-                                picker.message = "That folder is outside the temporary installer volume. Choose Software Installers or the temporary volume."
+                                picker.message = "Choose the selected installer folder or its temporary volume."
                             }
                         }
                     }
