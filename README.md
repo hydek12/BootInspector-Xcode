@@ -21,7 +21,7 @@ For a supported CUE with MP3 tracks, use **Convert MP3 Tracks to WAV…** to cre
 
 ## Export an installer from Mac OS Anthology
 
-1. Open a 1999 or 2000 Mac OS Anthology disc image in **Mac OS** mode. BootInspector recognizes the ISO 9660/UDF editions by disc volume ID and attempts to mount the image automatically. If needed, click **Mount Disc Image** to retry.
+1. Open a 1999, 2000, or 2001 Mac OS Anthology disc image in **Mac OS** mode. BootInspector recognizes the ISO 9660/UDF editions by disc volume ID and attempts to mount the image automatically. If needed, click **Mount Disc Image** to retry.
 2. Click **Browse Anthology Installers…**. If macOS requires folder access, use **Grant Installer Folder Access…** and select the mounted disc's **Releases** folder.
 3. Expand a release and select its language. Choose an export option based on how you want to use the media.
 

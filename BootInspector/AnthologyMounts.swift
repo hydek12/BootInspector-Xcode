@@ -5,7 +5,7 @@ nonisolated struct AnthologyDisc {
 
     init?(volumeID: String) {
         let id = volumeID.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
-        guard id.range(of: #"^MAC_OS_ANTHOLOGY__(99|00)_DISK_[1-4]$"#,
+        guard id.range(of: #"^MAC_OS_ANTHOLOGY__(99|00|01)_DISK_[1-9]$"#,
                        options: [.caseInsensitive, .regularExpression]) != nil else { return nil }
         let editionAndDisc = id.suffix(9)
         mountedName = "Mac OS Anthology '\(editionAndDisc.prefix(2)) Disk \(editionAndDisc.suffix(1))"
