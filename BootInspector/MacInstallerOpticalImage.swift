@@ -15,11 +15,59 @@ nonisolated enum MacInstallerOpticalImage {
             case .mountedInstallerRequired:
                 "The selected HFS+ installer files were unavailable. Retry the optical export and grant access to the temporary installer volume if macOS asks."
             case .wrongMountedFolder:
-                "Choose the Software Installers folder on the mounted HFS+ installer volume."
+                "Choose the installer folder on the mounted HFS+ volume."
             case .writableVolume:
                 "The installer volume is mounted read-write. Eject it and mount the prepared disk image read-only before selecting its Software Installers folder."
             }
         }
+    }
+
+    static func requiresPowerPC(_ release: String) -> Bool {
+        let label = release.hasPrefix("Mac OS ") ? release.dropFirst("Mac OS ".count) : release[...]
+        let numbers = label.split(separator: ".", maxSplits: 2)
+        guard numbers.count >= 2, let major = Int(numbers[0]),
+              let minor = Int(numbers[1].prefix(while: { $0.isASCII && $0.isNumber })) else { return false }
+        return major > 8 || (major == 8 && minor >= 5)
+    }
+
+    // The partition map is in 512-byte blocks even when the optical
+    // image ends between two 2,048-byte sectors.
+    static func donorLayout(_ donor: URL, release: String? = nil) throws -> (start: UInt64, length: UInt64, outputSize: UInt64) {
+        let source = try FileHandle(forReadingFrom: donor)
+        defer { try? source.close() }
+        let bytes = try source.seekToEnd()
+        let mapBlock = 512
+        let report = try DiskImageInspector.inspect(url: donor)
+        let partitions = report.partitions.filter { $0.type == "Apple_HFS" || $0.type == "Apple_HFSX" }
+        guard bytes.isMultiple(of: UInt64(mapBlock)), report.hasDriverDescriptorMap, report.apmBlockStride == mapBlock,
+              partitions.count == 1, let partition = partitions.first, partition.type == "Apple_HFS",
+              partition.hasVerifiedBootFiles || partition.startup68K != nil,
+              partition.blockCount >= 5, partition.byteOffset + partition.byteSize <= bytes else {
+            throw MacHybridImage.Failure("Choose a boot-tested classic HFS optical donor with an Apple Partition Map.")
+        }
+        if let release, requiresPowerPC(release), !partition.hasVerifiedBootFiles {
+            throw MacHybridImage.Failure("\(release) requires a PowerPC startup system. Choose a donor with verified classic Mac PowerPC boot files.")
+        }
+        try source.seek(toOffset: UInt64(partition.id * mapBlock))
+        guard let entry = try source.read(upToCount: mapBlock),
+              let dataStart = entry.readUInt32BE(at: 80),
+              let dataCount = entry.readUInt32BE(at: 84),
+              dataCount == 0 || (UInt64(dataStart) + UInt64(dataCount) <= UInt64(partition.blockCount)) else {
+            throw MacHybridImage.Failure("The optical donor has an invalid HFS partition.")
+        }
+        let start = partition.byteOffset + (dataCount == 0 ? 0 : UInt64(dataStart) * UInt64(mapBlock))
+        let length = dataCount == 0 ? partition.byteSize : UInt64(dataCount) * UInt64(mapBlock)
+        guard length >= UInt64(5 * mapBlock) else {
+            throw MacHybridImage.Failure("The optical donor HFS partition is too small.")
+        }
+        try source.seek(toOffset: start + 1024)
+        guard let header = try source.read(upToCount: 126), header.count == 126,
+              header.prefix(2).elementsEqual("BD".utf8), !ClassicInstallerMedia.isHFSPlusHeader(header) else {
+            throw MacHybridImage.Failure("Choose an optical donor with an HFS Standard startup volume.")
+        }
+        let opticalSector: UInt64 = 2048
+        let outputSize = ((bytes + opticalSector - 1) / opticalSector) * opticalSector
+        return (start, length, outputSize)
     }
 
     static func build(donor: URL, installer: URL, release: String, language: String, destination: URL,
@@ -33,25 +81,7 @@ nonisolated enum MacInstallerOpticalImage {
             if scoped { donor.stopAccessingSecurityScopedResource() }
             if mountedScope { mountedInstaller?.stopAccessingSecurityScopedResource() }
         }
-        let source = try FileHandle(forReadingFrom: donor)
-        defer { try? source.close() }
-        let bytes = try source.seekToEnd()
-        try source.seek(toOffset: 0)
-        guard bytes > 100_352, bytes < 1_073_741_824, bytes.isMultiple(of: 2048),
-              let header = try source.read(upToCount: 100_352), header.count == 100_352,
-              header.prefix(2).elementsEqual("ER".utf8),
-              header[512..<514].elementsEqual("PM".utf8),
-              header[1024..<1026].elementsEqual("PM".utf8),
-              header[1072..<1081].elementsEqual("Apple_HFS".utf8),
-              header[98_304..<98_306].elementsEqual("LK".utf8),
-              header[99_328..<99_330].elementsEqual("BD".utf8) else {
-            throw MacHybridImage.Failure("Choose a boot-tested classic HFS optical donor with an Apple Partition Map.")
-        }
-        let start = header[1032..<1036].reduce(0) { ($0 << 8) | Int($1) }
-        let count = header[1036..<1040].reduce(0) { ($0 << 8) | Int($1) }
-        guard start == 192, count >= 5, UInt64(start + count) * 512 <= bytes else {
-            throw MacHybridImage.Failure("The optical donor has an invalid HFS partition.")
-        }
+        let layout = try donorLayout(donor, release: release)
         for label in [release, language] {
             guard !label.isEmpty, label.utf8.count <= 31, label.utf8.allSatisfy({ (32..<127).contains($0) }),
                   !label.contains(":") else {
@@ -71,7 +101,7 @@ nonisolated enum MacInstallerOpticalImage {
         if extended {
             guard let mountedInstaller else { throw Failure.mountedInstallerRequired }
             let values = try mountedInstaller.resourceValues(forKeys: [.isDirectoryKey, .volumeIsReadOnlyKey])
-            guard mountedInstaller.lastPathComponent == "Software Installers", values.isDirectory == true else {
+            guard values.isDirectory == true else {
                 throw Failure.wrongMountedFolder
             }
             guard values.volumeIsReadOnly == true else { throw Failure.writableVolume }
@@ -93,11 +123,20 @@ nonisolated enum MacInstallerOpticalImage {
         try fm.copyItem(at: input, to: stagedInstaller)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stagedDonor.path)
         do {
+            let output = try FileHandle(forUpdating: stagedDonor)
+            defer { try? output.close() }
+            if try output.seekToEnd() != layout.outputSize {
+                try output.truncate(atOffset: layout.outputSize)
+            }
+
             let process = Process()
             let messages = Pipe()
             process.executableURL = tool
             process.arguments = [stagedDonor.path, release, language, stagedInstaller.path,
                                  includeUpdates ? "separate-updates" : "omit-updates"]
+            if let mountedInstaller, mountedInstaller.lastPathComponent != "Software Installers" {
+                process.arguments?.append("preserve-installer-layout")
+            }
             process.standardOutput = messages
             process.standardError = messages
             try process.run()
@@ -107,13 +146,11 @@ nonisolated enum MacInstallerOpticalImage {
             try Task.checkCancellation()
             guard process.terminationStatus == 0, let folder = UInt32(result), folder >= 16 else {
                 if result.localizedCaseInsensitiveContains("volume full") || result.localizedCaseInsensitiveContains("disk full") {
-                    throw MacHybridImage.Failure("The donor’s HFS volume ran out of space. Choose a bootable donor with more free space, or use the Software Installers folder for an HFS+ volume.")
+                    throw MacHybridImage.Failure("The donor’s HFS volume ran out of space. Choose a bootable donor with more free space or use Prepare Installer Media.")
                 }
                 throw MacHybridImage.Failure(result.isEmpty ? "The HFS staging helper exited before it could copy the installer." : result)
             }
-            let output = try FileHandle(forUpdating: stagedDonor)
-            defer { try? output.close() }
-            let headers = [(start + 2) * 512, (start + count - 2) * 512]
+            let headers = [layout.start + 1024, layout.start + layout.length - 1024]
             for offset in headers {
                 try output.seek(toOffset: UInt64(offset))
                 guard let magic = try output.read(upToCount: 2), magic.elementsEqual("BD".utf8) else {

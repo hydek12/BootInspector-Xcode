@@ -137,6 +137,63 @@ struct ClassicInstallerMediaTests {
         #expect(mount.installerFolder(granted: URL(fileURLWithPath: "/Volumes/Other/Software Installers")) == nil)
     }
 
+    @MainActor
+    @Test func localizedOpticalInstallerRetainsAccessToItsLauncherFolder() {
+        let volume = URL(fileURLWithPath: "/Volumes/German Installer", isDirectory: true)
+        let mount = MacInstallerMount(volume: volume)
+        let german = MacInstallerCatalog.Entry(release: "Mac OS 9.1", language: "German", folder: volume, media: [])
+        let folder = mount.exportFolder(for: german)
+        #expect(folder == volume.appendingPathComponent("Mac OS 9.1", isDirectory: true))
+        #expect(mount.installerFolder(granted: volume, exporting: folder) == folder)
+        #expect(mount.installerFolder(granted: folder, exporting: folder) == folder)
+        #expect(mount.installerFolder(granted: volume.appendingPathComponent("CD Extras"), exporting: folder) == nil)
+    }
+
+    @Test func identifiesInstallersThatRequirePowerPC() {
+        #expect(!MacInstallerOpticalImage.requiresPowerPC("7.6.1"))
+        #expect(!MacInstallerOpticalImage.requiresPowerPC("Mac OS 8.1"))
+        #expect(MacInstallerOpticalImage.requiresPowerPC("Mac OS 8.5"))
+        #expect(MacInstallerOpticalImage.requiresPowerPC("Mac OS 8.5.1 Update"))
+        #expect(MacInstallerOpticalImage.requiresPowerPC("Mac OS 9.1"))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_OPTICAL_DONORS"] != nil))
+    func recognizes68KAndPowerPCOpticalDonorStartupVolumes() throws {
+        let paths = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_OPTICAL_DONORS"])
+            .split(separator: "|")
+        #expect(paths.count == 2 || paths.count == 3)
+        for (index, path) in paths.enumerated() {
+            let donor = URL(fileURLWithPath: String(path))
+            let fileSize = try #require(donor.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            let layout = try MacInstallerOpticalImage.donorLayout(donor)
+            #expect(layout.start + layout.length <= UInt64(fileSize))
+            #expect(layout.outputSize.isMultiple(of: 2048))
+            #expect(layout.outputSize >= UInt64(fileSize) && layout.outputSize - UInt64(fileSize) < 2048)
+            if index == 0 {
+                #expect(throws: MacHybridImage.Failure.self) {
+                    try MacInstallerOpticalImage.donorLayout(donor, release: "Mac OS 8.5")
+                }
+            } else {
+                _ = try MacInstallerOpticalImage.donorLayout(donor, release: "Mac OS 8.5")
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_85_EXPORT_FIXTURE"] != nil))
+    func buildsOpticalExportWithRetail85Donor() throws {
+        let paths = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_85_EXPORT_FIXTURE"])
+            .split(separator: "|").map { URL(fileURLWithPath: String($0)) }
+        try #require(paths.count == 3)
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        let output = fixture.folder.appendingPathComponent("Mac OS 8.5 - US English.iso")
+        try MacInstallerOpticalImage.build(donor: paths[0], installer: paths[1], release: "Mac OS 8.5",
+                                           language: "US English", destination: output, mountedInstaller: paths[2])
+        let report = try DiskImageInspector.inspect(url: output)
+        #expect(report.isBootablePPC)
+        #expect(report.fileSize.isMultiple(of: 2048))
+    }
+
     @Test func blocksUpdateOnlyCatalogEntriesAsPrimaryOpticalInstallers() throws {
         let fixture = try DiscFixture()
         defer { fixture.remove() }

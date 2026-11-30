@@ -7,13 +7,25 @@ struct MacInstallerMount {
 
     var installerFolder: URL { volume.appendingPathComponent("Software Installers", isDirectory: true) }
 
-    func installerFolder(granted selection: URL) -> URL? {
+    func installerFolder(granted selection: URL, exporting folder: URL? = nil) -> URL? {
+        let folder = folder ?? installerFolder
         let selectedPath = selection.standardizedFileURL.path
         if selectedPath == volume.standardizedFileURL.path {
-            return selection.appendingPathComponent("Software Installers", isDirectory: true)
+            return selection.path == folder.path ? selection : selection.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
         }
-        if selectedPath == installerFolder.standardizedFileURL.path { return selection }
+        if selectedPath == folder.standardizedFileURL.path { return selection }
         return nil
+    }
+
+    func exportFolder(for entry: MacInstallerCatalog.Entry) -> URL {
+        switch (entry.release, entry.language) {
+        case ("Mac OS 8.5", "US English"):
+            return volume
+        case ("Mac OS 9.1", "German"):
+            return volume.appendingPathComponent("Mac OS 9.1", isDirectory: true)
+        default:
+            return installerFolder
+        }
     }
 
     static func open(_ image: URL, expectedName: String?) async throws -> Self {

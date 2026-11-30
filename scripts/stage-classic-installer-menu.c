@@ -55,7 +55,7 @@ static void arrange_icons(hfsvol *volume, const char *folder)
     check(hfs_closedir(items) == 0, "Close folder after Finder layout", folder);
 }
 
-static void remove_donor_extras(hfsvol *volume, const char *directory)
+static void remove_donor_folder(hfsvol *volume, const char *directory)
 {
     for (;;) {
         hfsdir *items = hfs_opendir(volume, directory);
@@ -72,10 +72,42 @@ static void remove_donor_extras(hfsvol *volume, const char *directory)
         int folder = (first.flags & HFS_ISDIR) != 0;
         char path[1024];
         join(path, sizeof path, directory, first.name, folder);
-        if (folder) remove_donor_extras(volume, path);
-        else check(hfs_delete(volume, path) == 0, "Remove optional donor file", path);
+        if (folder) remove_donor_folder(volume, path);
+        else check(hfs_delete(volume, path) == 0, "Remove donor file", path);
     }
-    check(hfs_rmdir(volume, directory) == 0, "Remove optional donor folder", directory);
+    check(hfs_rmdir(volume, directory) == 0, "Remove donor folder", directory);
+}
+
+/* Limit replacement to known, top-level installer layouts. The donor System
+ * Folder and its boot files are outside every removal path. */
+static void remove_donor_installer(hfsvol *volume)
+{
+    hfsdirent item, launcher;
+    const char *classic = ":\312System Software Installers\312:";
+    if (hfs_stat(volume, classic, &item) == 0 && (item.flags & HFS_ISDIR)) {
+        remove_donor_folder(volume, classic);
+        return;
+    }
+
+    const char *payload = ":Software Installers:";
+    const char *application = ":Mac OS Install";
+    if (hfs_stat(volume, payload, &item) == 0 && (item.flags & HFS_ISDIR) &&
+        hfs_stat(volume, application, &launcher) == 0 && !(launcher.flags & HFS_ISDIR) &&
+        !memcmp(launcher.u.file.type, "APPL", 4) && !memcmp(launcher.u.file.creator, "chsk", 4)) {
+        const char *selectors[] = {":Install Mac OS 8.5", ":Install Mac OS 9.1"};
+        for (size_t i = 0; i < sizeof selectors / sizeof selectors[0]; ++i) {
+            const char *selector = selectors[i];
+            if (hfs_stat(volume, selector, &launcher) == 0 && !(launcher.flags & HFS_ISDIR) &&
+                !memcmp(launcher.u.file.type, "data", 4) && !memcmp(launcher.u.file.creator, "chsk", 4)) {
+                remove_donor_folder(volume, payload);
+                check(hfs_delete(volume, selector) == 0, "Remove donor installer selector", selector);
+                check(hfs_delete(volume, application) == 0, "Remove donor installer application", application);
+                return;
+            }
+        }
+    }
+    fprintf(stderr, "BootInspector cannot identify this donor’s original installer safely. Choose a supported System 7.5.3, Mac OS 8.5, or Mac OS 9.1 optical donor.\n");
+    exit(1);
 }
 
 static void transfer(hfsvol *source, hfsvol *target, const char *from,
@@ -213,7 +245,7 @@ static void copy_mounted_fork(hfsfile *out, const char *path, int resource)
 }
 
 static void import_mounted_folder(hfsvol *target, const char *source, const char *to,
-                                  const char *updates, enum update_policy policy)
+                                  const char *updates, enum update_policy policy, int installer_root)
 {
     check(hfs_mkdir(target, to) == 0, "Create mounted installer folder", to);
     int primary_items = 0;
@@ -229,6 +261,10 @@ static void import_mounted_folder(hfsvol *target, const char *source, const char
         if (!strcmp(file->d_name, ".") || !strcmp(file->d_name, "..") ||
             !strcmp(file->d_name, ".DS_Store") || !strcmp(file->d_name, "Desktop DB") ||
             !strcmp(file->d_name, "Desktop DF")) continue;
+        if (installer_root && (!strcmp(file->d_name, "CD Extras") ||
+                               !strcmp(file->d_name, "Adobe Software") ||
+                               !strcmp(file->d_name, "Utilities") ||
+                               !strcmp(file->d_name, "Dienstprogramme"))) continue;
         char path[4096], destination[1024], name[32];
         int n = snprintf(path, sizeof path, "%s/%s", source, file->d_name);
         check(n > 0 && (size_t)n < sizeof path, "Mounted path too long", file->d_name);
@@ -241,7 +277,7 @@ static void import_mounted_folder(hfsvol *target, const char *source, const char
         mounted_name(name, file->d_name);
         join(destination, sizeof destination, parent, name, S_ISDIR(info.st_mode));
         if (S_ISDIR(info.st_mode)) {
-            import_mounted_folder(target, path, destination, NULL, keep_all);
+            import_mounted_folder(target, path, destination, NULL, keep_all, 0);
             continue;
         }
         unsigned char metadata[32];
@@ -296,6 +332,8 @@ static void add_external_media(hfsvol *target, const char *folder)
 int main(int argc, char **argv)
 {
     enum update_policy policy = keep_all;
+    int installer_root = argc == 7 && !strcmp(argv[6], "preserve-installer-layout");
+    if (installer_root) --argc;
     if (argc == 6 && !strcmp(argv[5], "omit-updates")) {
         policy = omit_updates;
         --argc;
@@ -327,8 +365,9 @@ int main(int argc, char **argv)
     }
     check(hfs_mkdir(target, menu) == 0, "Create version menu", menu);
     if (hfs_stat(target, ":CD Extras:", &existing) == 0) {
-        remove_donor_extras(target, ":CD Extras:");
+        remove_donor_folder(target, ":CD Extras:");
     }
+    if (policy != keep_all) remove_donor_installer(target);
     for (int i = 2; i < argc; i += 3) {
         char version[1024], language[1024];
         join(version, sizeof version, menu, argv[i], 1);
@@ -352,7 +391,7 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
             struct stat info;
             if (stat(source, &info) == 0 && S_ISDIR(info.st_mode)) {
-                import_mounted_folder(target, source, language, updates, policy);
+                import_mounted_folder(target, source, language, updates, policy, installer_root);
                 continue;
             }
 #endif
