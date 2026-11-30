@@ -22,9 +22,17 @@ nonisolated enum MacInstallerOpticalImage {
         }
     }
 
+    static func requiresPowerPC(_ release: String) -> Bool {
+        let label = release.hasPrefix("Mac OS ") ? release.dropFirst("Mac OS ".count) : release[...]
+        let numbers = label.split(separator: ".", maxSplits: 2)
+        guard numbers.count >= 2, let major = Int(numbers[0]),
+              let minor = Int(numbers[1].prefix(while: { $0.isASCII && $0.isNumber })) else { return false }
+        return major > 8 || (major == 8 && minor >= 5)
+    }
+
     // The partition map is in 512-byte blocks even when the optical
     // image ends between two 2,048-byte sectors.
-    static func donorLayout(_ donor: URL) throws -> (start: UInt64, length: UInt64, outputSize: UInt64) {
+    static func donorLayout(_ donor: URL, release: String? = nil) throws -> (start: UInt64, length: UInt64, outputSize: UInt64) {
         let source = try FileHandle(forReadingFrom: donor)
         defer { try? source.close() }
         let bytes = try source.seekToEnd()
@@ -36,6 +44,9 @@ nonisolated enum MacInstallerOpticalImage {
               partition.hasVerifiedBootFiles || partition.startup68K != nil,
               partition.blockCount >= 5, partition.byteOffset + partition.byteSize <= bytes else {
             throw MacHybridImage.Failure("Choose a boot-tested classic HFS optical donor with an Apple Partition Map.")
+        }
+        if let release, requiresPowerPC(release), !partition.hasVerifiedBootFiles {
+            throw MacHybridImage.Failure("\(release) requires a PowerPC startup system. Choose a donor with verified classic Mac PowerPC boot files.")
         }
         try source.seek(toOffset: UInt64(partition.id * mapBlock))
         guard let entry = try source.read(upToCount: mapBlock),
@@ -70,7 +81,7 @@ nonisolated enum MacInstallerOpticalImage {
             if scoped { donor.stopAccessingSecurityScopedResource() }
             if mountedScope { mountedInstaller?.stopAccessingSecurityScopedResource() }
         }
-        let layout = try donorLayout(donor)
+        let layout = try donorLayout(donor, release: release)
         for label in [release, language] {
             guard !label.isEmpty, label.utf8.count <= 31, label.utf8.allSatisfy({ (32..<127).contains($0) }),
                   !label.contains(":") else {

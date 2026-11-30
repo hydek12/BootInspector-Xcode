@@ -90,19 +90,23 @@ static void remove_donor_installer(hfsvol *volume)
     }
 
     const char *payload = ":Software Installers:";
-    const char *selector = ":Install Mac OS 9.1";
     const char *application = ":Mac OS Install";
     if (hfs_stat(volume, payload, &item) == 0 && (item.flags & HFS_ISDIR) &&
-        hfs_stat(volume, selector, &launcher) == 0 && !(launcher.flags & HFS_ISDIR) &&
-        !memcmp(launcher.u.file.creator, "chsk", 4) &&
         hfs_stat(volume, application, &launcher) == 0 && !(launcher.flags & HFS_ISDIR) &&
         !memcmp(launcher.u.file.type, "APPL", 4) && !memcmp(launcher.u.file.creator, "chsk", 4)) {
-        remove_donor_folder(volume, payload);
-        check(hfs_delete(volume, selector) == 0, "Remove donor installer selector", selector);
-        check(hfs_delete(volume, application) == 0, "Remove donor installer application", application);
-        return;
+        const char *selectors[] = {":Install Mac OS 8.5", ":Install Mac OS 9.1"};
+        for (size_t i = 0; i < sizeof selectors / sizeof selectors[0]; ++i) {
+            const char *selector = selectors[i];
+            if (hfs_stat(volume, selector, &launcher) == 0 && !(launcher.flags & HFS_ISDIR) &&
+                !memcmp(launcher.u.file.type, "data", 4) && !memcmp(launcher.u.file.creator, "chsk", 4)) {
+                remove_donor_folder(volume, payload);
+                check(hfs_delete(volume, selector) == 0, "Remove donor installer selector", selector);
+                check(hfs_delete(volume, application) == 0, "Remove donor installer application", application);
+                return;
+            }
+        }
     }
-    fprintf(stderr, "BootInspector cannot identify this donor’s original installer safely. Choose a supported System 7.5.3 or Mac OS 9.1 optical donor.\n");
+    fprintf(stderr, "BootInspector cannot identify this donor’s original installer safely. Choose a supported System 7.5.3, Mac OS 8.5, or Mac OS 9.1 optical donor.\n");
     exit(1);
 }
 
