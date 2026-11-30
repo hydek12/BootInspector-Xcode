@@ -2,6 +2,27 @@
 
 BootInspector is a macOS app for inspecting classic Mac OS, PlayStation, and Sega Saturn disc images. It can also prepare Anthology installer media, repair supported disc layouts, and convert supported CUE sets to CHD.
 
+## Install the Apple Silicon build
+
+1. Download the signed macOS arm64 ZIP and `SHA256SUMS.txt` from the same [GitHub release](https://github.com/hydek12/BootInspector-Xcode/releases).
+2. In Terminal, change to the download folder. Verify the ZIP against its manifest entry. If you downloaded all release archives, use `shasum -a 256 -c SHA256SUMS.txt` instead.
+
+   ```sh
+   awk '$2 ~ /-macOS-arm64[.]zip$/ { print }' SHA256SUMS.txt | shasum -a 256 -c -
+   ```
+
+3. Extract the ZIP, move **BootInspector.app** to **Applications**, and open it. Choose **BootInspector → About BootInspector** to check the installed version. The published builds use an ad-hoc signature and target macOS 27.2.
+
+## Features at a glance
+
+| Area | What you can do |
+| --- | --- |
+| **Classic Mac OS** | Inspect partition maps and HFS-family volumes, check 68k and PowerPC startup metadata, repair a missing or stale HFS+ blessing, recover an unwrapped HFS+ startup system onto an HFS Standard CD, or build a supported ISO 9660/UDF hybrid copy. |
+| **Mac OS Anthology** | Browse releases and languages, prepare floppy and disk images, and export a bootable optical installer using a compatible donor. Include recognized updates optionally. |
+| **PlayStation** | Verify the boot executable, inspect serial and region evidence, compare against local GameDB and DAT catalogs, check LibCrypt and sidecar evidence, scan BIOS files, and preview missing-track CUE repairs. |
+| **Sega Saturn** | Identify the disc from its boot header and read its product code, version, date, region, and track layout. |
+| **Disc and library tools** | Inspect CHDs and supported compressed and multi-track formats, check raw sector integrity, hash tracks, convert CUE audio, export verified CHDs, open playlists, and export batch reports as CSV or JSON. |
+
 ## Inspect a disc or scan a library
 
 1. Choose **Mac OS**, **PlayStation**, or **Sega Saturn** under **Disc type**. Each mode shows checks for that platform.
@@ -11,13 +32,21 @@ BootInspector is a macOS app for inspecting classic Mac OS, PlayStation, and Seg
 
 ### Classic Mac OS
 
-Check the Apple Partition Map, HFS or HFS+ volumes, and startup folder details. A Mac filesystem can be readable even when BootInspector cannot verify a startup path for the target Mac. When **Preview Blessing Repair** is available, review the proposed startup folder and use **Save Repaired Image…** to write a copy. For supported ISO 9660/UDF bridge discs, **Build Bootable Hybrid Copy…** is a separate workflow for adding a donor startup volume to a copy of the disc. See the [hybrid copy instructions](BootInspector/README.md#build-a-bootable-hybrid-copy).
+The **Mac OS** report shows the Apple Partition Map, HFS-family volumes, and evidence for 68k and PowerPC startup. Choose the action that matches the image.
+
+| Action | When to use it |
+| --- | --- |
+| **Preview Blessing Repair** | The startup folder is present and its blessing is missing or stale. Choose the folder and select **Save Repaired Image…**. The repair supports clean, non-journaled HFS+ with matching volume headers, including volumes inside an HFS wrapper. |
+| **Recover as HFS Standard CD…** | An unwrapped HFS+ image has a recognized PowerPC System Folder and needs a bootable optical copy. Choose a boot-tested HFS Standard optical donor for the same Mac OS release, choose a new ISO filename, and grant access to the temporary read-only System Folder if prompted. The export keeps the donor’s optical drivers and replaces its System Folder with the source System Folder. Other files from the HFS+ source stay on the original image. |
+| **Build Bootable Hybrid Copy…** | A supported ISO 9660/UDF bridge disc needs a donor startup volume. Choose the donor and output folder. See the [hybrid copy instructions](BootInspector/README.md#build-a-bootable-hybrid-copy). |
+
+Attach a recovered ISO as **CD/DVD** media in a compatible UTM VM. Cold-boot the copy to confirm startup. The HFS Standard recovery in v1.4.2 was verified with a Mac OS 9.1 donor and the recovered image booted to Finder in UTM’s mac99 profile.
 
 ### PlayStation and Sega Saturn
 
-Use **PlayStation** for PlayStation boot metadata and **Sega Saturn** for Saturn boot metadata. For PlayStation, use **Catalogs** to load a local DuckStation GameDB or Redump DAT for identification and comparison. An SBI sidecar can pass the structural check without establishing that it matches the original disc. See the [PlayStation catalog and LibCrypt guide](BootInspector/README.md#playstation-catalogs-and-libcrypt).
+Use **PlayStation** to check the boot path, executable, serial, and region. Use **Catalogs** to load a local DuckStation GameDB or Redump DAT, **Scan BIOS Folder…** to identify known firmware, and **Preview CUE Repair…** when offered for a missing track file. The LibCrypt report includes available sidecar evidence. See the [PlayStation catalog and LibCrypt guide](BootInspector/README.md#playstation-catalogs-and-libcrypt).
 
-For a supported CUE with MP3 tracks, use **Convert MP3 Tracks to WAV…** to create a new CUE and WAV set, or **Export Verified CHD…** to create a CHD. Keep the source CUE and tracks. CHD verification checks the exported file before you try it in an emulator. See the [conversion guide](BootInspector/README.md#convert-cue-audio-or-export-a-chd).
+Use **Sega Saturn** to read the Saturn header and audio track layout. In either console mode, open the CUE and use **Grant Track Folder Access…** if needed. Choose **Convert MP3 Tracks to WAV…** to create a new CUE and WAV set, or **Export Verified CHD…** to create and verify a CHD. BootInspector places the output in a new folder. See the [conversion guide](BootInspector/README.md#convert-cue-audio-or-export-a-chd).
 
 ## Export an installer from Mac OS Anthology
 
