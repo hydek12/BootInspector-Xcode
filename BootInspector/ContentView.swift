@@ -234,6 +234,16 @@ nonisolated struct DiskImageInspector {
         )
     }
 
+    static func hfsWrapperExtent(_ header: Data, partitionSize: UInt64) -> (start: UInt64, length: UInt64)? {
+        let allocationSize = UInt64(header.readUInt32BE(at: 20) ?? 0)
+        let allocationStart = UInt64(header.readUInt16BE(at: 28) ?? 0) * 512
+        let start = allocationStart + UInt64(header.readUInt16BE(at: 126) ?? 0) * allocationSize
+        let length = UInt64(header.readUInt16BE(at: 128) ?? 0) * allocationSize
+        guard allocationSize > 0, allocationSize.isMultiple(of: 512),
+              start <= partitionSize, length >= 1536, length <= partitionSize - start else { return nil }
+        return (start, length)
+    }
+
     private static func inspectHFSPartition(handle: FileHandle, partitionOffset: UInt64, partitionSize: UInt64, fileSize: UInt64)
         -> (summary: String, blessedDirID: UInt32?, finding: MacBootCatalog.Finding?, startup68K: MacBootCatalog.Folder?) {
         // Volume Header / Master Directory Block sits 1024 bytes into the partition
@@ -254,16 +264,11 @@ nonisolated struct DiskImageInspector {
             var signature = block.readUInt16BE(at: 0) ?? 0
             var wrapped = false
             if signature == 0x4244, let embedded = block.readUInt16BE(at: 124), [0x482B, 0x4858].contains(embedded) {
-                let allocationSize = UInt64(block.readUInt32BE(at: 20) ?? 0)
-                let allocationStart = UInt64(block.readUInt16BE(at: 28) ?? 0) * 512
-                let start = allocationStart + UInt64(block.readUInt16BE(at: 126) ?? 0) * allocationSize
-                let length = UInt64(block.readUInt16BE(at: 128) ?? 0) * allocationSize
-                guard allocationSize > 0, allocationSize.isMultiple(of: 512),
-                      start <= partitionSize, length >= 1536, length <= partitionSize - start else {
+                guard let extent = hfsWrapperExtent(block, partitionSize: partitionSize) else {
                     return ("Invalid HFS wrapper extent", nil, nil, nil)
                 }
-                volumeOffset += start
-                volumeSize = length
+                volumeOffset += extent.start
+                volumeSize = extent.length
                 try handle.seek(toOffset: volumeOffset + 1024)
                 guard let embeddedHeader = try handle.read(upToCount: 512), embeddedHeader.count == 512,
                       embeddedHeader.readUInt16BE(at: 0) == embedded else {

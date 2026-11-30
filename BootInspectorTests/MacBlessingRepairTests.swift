@@ -40,6 +40,36 @@ struct MacBlessingRepairTests {
         #expect(plan.hasClassicBootBlockSignature)
     }
 
+    @Test func repairsEmbeddedHeadersWithoutChangingTheHFSWrapper() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        let embeddedStart = 8 * 512
+        let image = Self.image()
+        var wrapped = Data(image.prefix(Self.base))
+        wrapped.append(Data(repeating: 0, count: embeddedStart))
+        wrapped.append(image.dropFirst(Self.base))
+        DiscFixture.put(32, in: &wrapped, at: 512 + 12, count: 4)
+        DiscFixture.put("LK", in: &wrapped, at: Self.base)
+        DiscFixture.put("BD", in: &wrapped, at: Self.primary)
+        DiscFixture.put(512, in: &wrapped, at: Self.primary + 20, count: 4)
+        DiscFixture.put(4, in: &wrapped, at: Self.primary + 28, count: 2)
+        DiscFixture.put(0x482B, in: &wrapped, at: Self.primary + 124, count: 2)
+        DiscFixture.put(4, in: &wrapped, at: Self.primary + 126, count: 2)
+        DiscFixture.put(24, in: &wrapped, at: Self.primary + 128, count: 2)
+        let source = try fixture.write("wrapped.img", wrapped)
+        let target = fixture.folder.appendingPathComponent("repaired.img")
+        let plan = try MacBlessingRepair.preview(source, partitionID: 1, folderID: 42)
+        #expect(plan.hasClassicBootBlockSignature)
+        try MacBlessingRepair.saveCopy(of: source, to: target, plan: plan)
+        #expect(try Data(contentsOf: source) == wrapped)
+        for offset in [Self.primary + embeddedStart, Self.alternate + embeddedStart] {
+            DiscFixture.put(8, in: &wrapped, at: offset + 68, count: 4)
+            DiscFixture.put(42, in: &wrapped, at: offset + 80, count: 4)
+            DiscFixture.put(42, in: &wrapped, at: offset + 92, count: 4)
+        }
+        #expect(try Data(contentsOf: target) == wrapped)
+    }
+
     @Test func rejectsInvalidForksAndDisagreeingHeaders() throws {
         let fixture = try DiscFixture()
         defer { fixture.remove() }

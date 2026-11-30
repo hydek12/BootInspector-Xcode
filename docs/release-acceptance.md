@@ -14,3 +14,10 @@ Run the [signed release verification pipeline](disc-tools-release.md#signed-rele
 | Other formats and error paths | Run regression fixtures for encrypted or unsupported variants, truncated and malformed images, compressed ISOs, ECM, PBP, CCD and MDS. Check missing companion files, declined folder access, an existing output folder, and cancellation. |
 
 Local integration tests use the same app code and the bundled tools. Keep the fixtures local. Use the existing test-runner variables documented in the [app README](../BootInspector/README.md) for LibCrypt and hybrid checks. Set `TEST_RUNNER_BOOTINSPECTOR_SATURN_MP3_CUE` to a known two-track Saturn CUE with MP3 audio to test conversion and native CHD readback. The tests report absent opt-in fixtures as skips. An earlier emulator result can guide testing, but record a new result when the release candidate changes the relevant workflow.
+
+
+### Wrapped HFS+ blessing repair in UTM
+
+Use a disposable clone of an installed classic PowerPC Mac OS VM with an Apple Partition Map and HFS-wrapped HFS+ startup volume. The Mac OS 9.2.2 IDE drive in UTM’s mac99 profile served as the positive control. Export the stopped clone’s drive as raw. On that disposable control, ensure the embedded primary and alternate HFS+ headers agree, then cold-boot it with the HFS wrapper intact.
+
+Clear Finder info entries 0 and 3 in both embedded HFS+ headers on a separate copy. Confirm that this copy stalls in OpenBIOS with no alternate startup drive attached. In BootInspector, inspect the raw image and use **Preview Blessing Repair** and **Save Repaired Image**. Verify that only the two IDs and the write count in each embedded header changed, and that the input is unchanged. Attach the repaired output as the sole IDE hard disk and cold-boot to Finder. Remove all generated drive images after recording the result.
