@@ -553,7 +553,15 @@ struct ContentView: View {
                                     }
                                     if let finding = part.bootFinding, part.startup68K == nil || part.hasVerifiedBootFiles {
                                         Text(finding.detail).font(.caption).foregroundStyle(.secondary)
-                                        if r.hasApplePartitionMap { macRepairControls(for: part.id, finding: finding) }
+                                        if r.hasApplePartitionMap {
+                                            macRepairControls(for: part.id, finding: finding)
+                                            if let startup = MacOpticalRecovery.startupFolder(in: part) {
+                                                Button("Recover as HFS Standard CD…") {
+                                                    recoverOpticalStartup(partitionID: part.id, folder: startup)
+                                                }
+                                                .disabled(toolBusy)
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(8)
@@ -733,6 +741,87 @@ struct ContentView: View {
             switch result {
             case .success: hybridOutput = output
             case .failure(let error): toolError = error.localizedDescription
+            }
+        }
+    }
+
+    private func recoverOpticalStartup(partitionID: Int, folder: MacBootCatalog.Folder) {
+        guard let source = currentURL else { return }
+        let donorPanel = NSOpenPanel()
+        donorPanel.title = "Choose Bootable HFS Standard Donor"
+        donorPanel.prompt = "Use Donor Image"
+        donorPanel.message = "Choose an optical image that already boots the same Mac OS release on the target Mac. The recovered copy will replace the donor’s System Folder."
+        donorPanel.allowedContentTypes = [.item]
+        guard donorPanel.runModal() == .OK, let donor = donorPanel.url else { return }
+        let filename = source.deletingPathExtension().lastPathComponent + " (HFS Standard recovery).iso"
+        guard let destination = exportDestination(filename, directory: source.deletingLastPathComponent()) else { return }
+
+        toolBusy = true
+        toolError = nil
+        let sourceDirectory = trackFolder
+        let session = MacInstallerExportSession.shared
+        session.task = Task {
+            let work = FileManager.default.temporaryDirectory
+                .appendingPathComponent("BootInspector-installer-\(UUID().uuidString)", isDirectory: true)
+            var mount: MacInstallerMount?
+            var grant: URL?
+            defer {
+                grant?.stopAccessingSecurityScopedResource()
+                do {
+                    try mount?.eject()
+                    if FileManager.default.fileExists(atPath: work.path) {
+                        try FileManager.default.removeItem(at: work)
+                    }
+                } catch {
+                    let message = "Couldn’t clean up the temporary startup volume. Eject it in Finder if it is still mounted."
+                    toolError = toolError.map { "\($0) \(message)" } ?? message
+                }
+                toolBusy = false
+                session.task = nil
+            }
+            do {
+                try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+                let image = work.appendingPathComponent("startup.img")
+                let extraction = Task.detached(priority: .utility) {
+                    let scope = sourceDirectory?.startAccessingSecurityScopedResource() == true
+                    defer { if scope { sourceDirectory?.stopAccessingSecurityScopedResource() } }
+                    try MacOpticalRecovery.prepareSource(source, partitionID: partitionID, folder: folder, to: image)
+                }
+                try await withTaskCancellationHandler { try await extraction.value } onCancel: { extraction.cancel() }
+                let temporaryMount = try await MacInstallerMount.open(image, expectedName: nil)
+                mount = temporaryMount
+                temporaryMount.remember(scratch: work)
+                try Task.checkCancellation()
+
+                var startup = temporaryMount.volume.appendingPathComponent(folder.name, isDirectory: true)
+                do {
+                    _ = try FileManager.default.contentsOfDirectory(atPath: startup.path)
+                } catch {
+                    let picker = NSOpenPanel()
+                    picker.canChooseFiles = false
+                    picker.canChooseDirectories = true
+                    picker.directoryURL = startup
+                    picker.title = "Allow Access to the System Folder"
+                    picker.prompt = "Allow and Continue"
+                    picker.message = "Select the System Folder on the temporary read-only volume, or select the volume itself."
+                    guard let selection = await session.choose(picker) else { return }
+                    guard let selectedFolder = temporaryMount.installerFolder(granted: selection, exporting: startup) else {
+                        throw MacHybridImage.Failure("Choose the System Folder on the temporary volume opened by BootInspector.")
+                    }
+                    if selection.startAccessingSecurityScopedResource() { grant = selection }
+                    startup = selectedFolder
+                }
+                let resolvedStartup = startup
+                let worker = Task.detached(priority: .utility) {
+                    try MacOpticalRecovery.build(donor: donor, mountedSystem: resolvedStartup,
+                                                 destination: destination, in: work)
+                }
+                try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                if currentURL == source, !consoleMode { open(url: destination) }
+            } catch is CancellationError {
+                return
+            } catch {
+                toolError = error.localizedDescription
             }
         }
     }

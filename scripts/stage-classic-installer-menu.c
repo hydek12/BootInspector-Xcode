@@ -331,6 +331,19 @@ static void add_external_media(hfsvol *target, const char *folder)
 
 int main(int argc, char **argv)
 {
+#ifdef __APPLE__
+    if (argc == 4 && !strcmp(argv[1], "recover-system-folder")) {
+        hfsvol *target = hfs_mount(argv[2], 0, HFS_MODE_RDWR);
+        check(target != NULL, "Mount disposable HFS donor volume", argv[2]);
+        remove_donor_folder(target, ":System Folder:");
+        import_mounted_folder(target, argv[3], ":System Folder:", NULL, keep_all, 0);
+        hfsdirent folder;
+        check(hfs_stat(target, ":System Folder:", &folder) == 0, "Find imported System Folder", argv[2]);
+        check(hfs_umount(target) == 0, "Save disposable HFS donor volume", argv[2]);
+        printf("%lu\n", (unsigned long)folder.cnid);
+        return 0;
+    }
+#endif
     enum update_policy policy = keep_all;
     int installer_root = argc == 7 && !strcmp(argv[6], "preserve-installer-layout");
     if (installer_root) --argc;
