@@ -485,7 +485,7 @@ struct ContentView: View {
                     HStack {
                         Button("Build Bootable Hybrid Copy…") { buildHybridCopy() }
                             .disabled(toolBusy)
-                        if anthologyDiscNumber != nil {
+                        if anthologyDisc != nil {
                             Button("Browse Anthology Installers…") { browseAnthologyInstallers() }
                                 .disabled(toolBusy)
                             Button("Mount Disc Image") { mountAnthologyImage() }
@@ -612,16 +612,14 @@ struct ContentView: View {
         }
     }
 
-    private var anthologyDiscNumber: Character? {
-        guard let report, report.hasISO9660, report.hasUDF, !report.hasApplePartitionMap else { return nil }
-        let volumeID = report.isoVolumeID.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
-        guard volumeID.range(of: #"^MAC_OS_ANTHOLOGY__99_DISK_[1-4]$"#,
-                             options: .regularExpression) != nil else { return nil }
-        return volumeID.last
+    private var anthologyDisc: AnthologyDisc? {
+        guard let report, report.hasISO9660, report.hasUDF,
+              !report.hasApplePartitionMap, report.partitions.isEmpty else { return nil }
+        return AnthologyDisc(volumeID: report.isoVolumeID)
     }
 
     private func mountAnthologyImage() {
-        guard let source = currentURL, let disc = anthologyDiscNumber else { return }
+        guard let source = currentURL, let disc = anthologyDisc else { return }
         toolError = nil
         AnthologyMounts.shared.mount(source, disc: disc) { error in
             guard currentURL == source else { return }
@@ -630,7 +628,7 @@ struct ContentView: View {
     }
 
     private func browseAnthologyInstallers(grantAccess: Bool = false) {
-        guard let source = currentURL, let disc = anthologyDiscNumber else { return }
+        guard let source = currentURL, let disc = anthologyDisc else { return }
         toolBusy = true
         toolError = nil
         Task {
@@ -909,7 +907,7 @@ struct ContentView: View {
                 switch result {
                 case .success(let image):
                     report = image
-                    if anthologyDiscNumber != nil { mountAnthologyImage() }
+                    if anthologyDisc != nil { mountAnthologyImage() }
                 case .failure(let error): errorMessage = error.localizedDescription
                 }
             }

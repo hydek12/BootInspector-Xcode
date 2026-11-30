@@ -1,5 +1,26 @@
 import AppKit
 
+nonisolated struct AnthologyDisc {
+    let mountedName: String
+
+    init?(volumeID: String) {
+        let id = volumeID.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        guard id.range(of: #"^MAC_OS_ANTHOLOGY__(99|00|01)_DISK_[1-9]$"#,
+                       options: [.caseInsensitive, .regularExpression]) != nil else { return nil }
+        let editionAndDisc = id.suffix(9)
+        mountedName = "Mac OS Anthology '\(editionAndDisc.prefix(2)) Disk \(editionAndDisc.suffix(1))"
+    }
+
+    func matchesMount(_ volume: URL) -> Bool {
+        let name = volume.lastPathComponent
+        if name == mountedName { return true }
+        let prefix = mountedName + " "
+        guard name.hasPrefix(prefix) else { return false }
+        let suffix = name.dropFirst(prefix.count)
+        return !suffix.isEmpty && suffix.utf8.allSatisfy { (48...57).contains($0) }
+    }
+}
+
 @MainActor
 final class AnthologyMounts {
     static let shared = AnthologyMounts()
@@ -25,15 +46,14 @@ final class AnthologyMounts {
         select(nil)
     }
 
-    func volume(for source: URL, disc: Character) -> URL? {
-        let name = "Mac OS Anthology '99 Disk \(disc)"
+    func volume(for source: URL, disc: AnthologyDisc) -> URL? {
         let mounted = mountedVolumes()
         if let volume = owned[source], mounted.contains(volume) { return volume }
         owned.removeValue(forKey: source)
-        return mounted.first { $0.lastPathComponent == name }
+        return mounted.first { $0.lastPathComponent == disc.mountedName }
     }
 
-    func mount(_ source: URL, disc: Character, reportError: @escaping @MainActor (String) -> Void) {
+    func mount(_ source: URL, disc: AnthologyDisc, reportError: @escaping @MainActor (String) -> Void) {
         if requestedSource == source || (owned[source] != nil && volume(for: source, disc: disc) != nil) { return }
         guard let mounter = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.DiskImageMounter") else {
             reportError("DiskImageMounter is unavailable. Open the image in Finder to mount the disc.")
@@ -51,15 +71,13 @@ final class AnthologyMounts {
             }
             guard activeSource == source else { return }
             let existing = Set(mountedVolumes())
-            let name = "Mac OS Anthology '99 Disk \(disc)"
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false
             do {
                 _ = try await NSWorkspace.shared.open([source], withApplicationAt: mounter, configuration: configuration)
                 for _ in 0..<32 {
                     if let volume = mountedVolumes().first(where: {
-                        !existing.contains($0) && ($0.lastPathComponent == name ||
-                            $0.lastPathComponent.hasPrefix(name + " "))
+                        !existing.contains($0) && disc.matchesMount($0)
                     }) {
                         owned[source] = volume
                         if activeSource != source { eject(source, volume: volume) }
@@ -67,7 +85,7 @@ final class AnthologyMounts {
                     }
                     try await Task.sleep(for: .milliseconds(250))
                 }
-                if activeSource == source, !mountedVolumes().contains(where: { $0.lastPathComponent == name }) {
+                if activeSource == source, volume(for: source, disc: disc) == nil {
                     reportError("The anthology volume did not appear. Use Mount Disc Image to retry.")
                 }
             } catch {

@@ -3,6 +3,66 @@ import Testing
 @testable import BootInspector
 
 struct ClassicInstallerMediaTests {
+    @Test func recognizesAnthologyEditionsAndMatchesTheirMounts() throws {
+        let original = try #require(AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__99_DISK_1"))
+        let later = try #require(AnthologyDisc(volumeID: "mac_os_anthology__00_disk_1   "))
+        #expect(original.mountedName == "Mac OS Anthology '99 Disk 1")
+        #expect(later.mountedName == "Mac OS Anthology '00 Disk 1")
+        func mounted(_ name: String) -> URL {
+            URL(fileURLWithPath: "/Volumes/" + name, isDirectory: true)
+        }
+        #expect(original.matchesMount(mounted(original.mountedName)))
+        #expect(later.matchesMount(mounted(later.mountedName + " 1")))
+        #expect(!later.matchesMount(mounted(original.mountedName)))
+        #expect(!later.matchesMount(mounted(later.mountedName + " Backup")))
+        for edition in ["99", "00", "01"] {
+            for disc in 1...9 {
+                let identified = AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__\(edition)_DISK_\(disc)")
+                #expect(identified?.mountedName == "Mac OS Anthology '\(edition) Disk \(disc)")
+            }
+        }
+        #expect(AnthologyDisc(volumeID: "MAC_OS_ANTHOLOGY__00_DISK_10") == nil)
+        #expect(AnthologyDisc(volumeID: "OTHER_MAC_OS_INSTALLER") == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_ANTHOLOGY_FIXTURES"] != nil))
+    func catalogsAnthologyDiscsAndPreparesInstallerMedia() throws {
+        let samples = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_ANTHOLOGY_FIXTURES"])
+            .split(separator: "|")
+        #expect(samples.count == 4 || samples.count == 6)
+        guard samples.count == 4 || samples.count == 6 else { return }
+        let releases = ["7.6.1", "Mac OS 8.5", "Mac OS 9.1"]
+        let languages = ["US English", "US English", "German"]
+        for index in 0..<(samples.count / 2) {
+            let release = releases[index]
+            let language = languages[index]
+            let image = URL(fileURLWithPath: String(samples[index * 2]))
+            let mount = URL(fileURLWithPath: String(samples[index * 2 + 1]), isDirectory: true)
+            let report = try DiskImageInspector.inspect(url: image)
+            #expect(report.hasISO9660 && report.hasUDF && !report.hasApplePartitionMap)
+            let disc = try #require(AnthologyDisc(volumeID: report.isoVolumeID))
+            #expect(disc.matchesMount(mount))
+            let catalog = try MacInstallerCatalog.scan(mount)
+            let entry = try #require(catalog.entries.first { $0.release == release && $0.language == language })
+            #expect(entry.canBuildOptical)
+            if index > 0 {
+                let fixture = try DiscFixture()
+                defer { fixture.remove() }
+                let prepared = try ClassicInstallerMedia.prepare([entry], in: fixture.folder)
+                let sourceFolder = entry.folder.lastPathComponent
+                let outputFolder = prepared.appendingPathComponent("\(release)/\(sourceFolder)")
+                let outputs = try FileManager.default.contentsOfDirectory(at: outputFolder, includingPropertiesForKeys: nil)
+                let output = try #require(outputs.first)
+                let installerReport = try DiskImageInspector.inspect(url: output)
+                #expect(installerReport.partitions.contains { $0.type == "Apple_HFS" })
+                if index == 2 {
+                    let update = try #require(catalog.entries.first { $0.release == "Mac OS 9.1 Update" })
+                    #expect(!update.canBuildOptical)
+                }
+            }
+        }
+    }
+
     @Test func adcOverlappingCopyAndTruncation() throws {
         let encoded = Data([0x80, 0x41, 0x04, 0x00])
         #expect(try ClassicInstallerMedia.adc(encoded, size: 5) == Data(repeating: 0x41, count: 5))

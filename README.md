@@ -21,7 +21,7 @@ For a supported CUE with MP3 tracks, use **Convert MP3 Tracks to WAV…** to cre
 
 ## Export an installer from Mac OS Anthology
 
-1. Open the Anthology image in **Mac OS** mode. BootInspector attempts to mount the recognized image automatically. If needed, click **Mount Disc Image** to retry.
+1. Open a 1999, 2000, or 2001 Mac OS Anthology disc image in **Mac OS** mode. BootInspector recognizes the ISO 9660/UDF editions by disc volume ID and attempts to mount the image automatically. If needed, click **Mount Disc Image** to retry.
 2. Click **Browse Anthology Installers…**. If macOS requires folder access, use **Grant Installer Folder Access…** and select the mounted disc's **Releases** folder.
 3. Expand a release and select its language. Choose an export option based on how you want to use the media.
 
@@ -31,6 +31,8 @@ For a supported CUE with MP3 tracks, use **Convert MP3 Tracks to WAV…** to cre
 | **Build Bootable Optical Image** | Build a bootable ISO for one eligible installer volume. The export uses a compatible bootable donor image to supply the startup system. |
 
 For optical export, follow the prompts to grant access to the installer files if required, choose the donor image, and then choose the output folder. Attach the resulting **Bootable Optical.iso** to UTM's CD/DVD drive. After startup, open the selected release and language in **Choose Mac OS Version**, then launch the installer. For the Anthology's **7.6.1 International** selection, open the **Installer** application inside **Mac OS 7.6**.
+
+The 2000 Anthology includes larger installers such as Mac OS 8.5. **Prepare Installer Media** extracts the installer volume for use as a secondary disk in a compatible guest. Optical export additionally needs a bootable donor with enough free HFS space and a startup system compatible with the installer. The tested System 7.5.3 Toast donor runs out of space staging the US English Mac OS 8.5 installer. The catalog lists installer files present on the mounted disc. Placeholder entries for releases or languages may require another disc in the set.
 
 ### Choose a donor image
 
