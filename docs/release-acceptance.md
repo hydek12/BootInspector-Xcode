@@ -21,3 +21,8 @@ Local integration tests use the same app code and the bundled tools. Keep the fi
 Use a disposable clone of an installed classic PowerPC Mac OS VM with an Apple Partition Map and HFS-wrapped HFS+ startup volume. The Mac OS 9.2.2 IDE drive in UTM’s mac99 profile served as the positive control. Export the stopped clone’s drive as raw. On that disposable control, ensure the embedded primary and alternate HFS+ headers agree, then cold-boot it with the HFS wrapper intact.
 
 Clear Finder info entries 0 and 3 in both embedded HFS+ headers on a separate copy. Confirm that this copy stalls in OpenBIOS with no alternate startup drive attached. In BootInspector, inspect the raw image and use **Preview Blessing Repair** and **Save Repaired Image**. Verify that only the two IDs and the write count in each embedded header changed, and that the input is unchanged. Attach the repaired output as the sole IDE hard disk and cold-boot to Finder. Remove all generated drive images after recording the result.
+
+
+### HFS Standard optical recovery in UTM
+
+Inspect a copy of an unwrapped HFS+ optical image with a classic PowerPC System Folder. Choose **Recover as HFS Standard CD**, a boot-tested HFS Standard CD donor for the same Mac OS release, and a new ISO filename. The release build must bundle the HFS staging helper built from the current source. Verify that macOS ejects the temporary source volume, that both input images keep their checksums, and that BootInspector identifies the recovered System Folder on an HFS Standard partition. Cold-boot the exported ISO as CD/DVD media with a blank hard disk and confirm it reaches Finder. Clean up the generated images.
