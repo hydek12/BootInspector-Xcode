@@ -11,6 +11,7 @@ struct MacBlessingRepairTests {
         let target = fixture.folder.appendingPathComponent("repaired.toast")
         let plan = try MacBlessingRepair.preview(source, partitionID: 1, folderID: 42)
         #expect(plan.currentID == 0)
+        #expect(!plan.hasClassicBootBlockSignature)
         #expect(plan.folder.id == 42)
         try MacBlessingRepair.saveCopy(of: source, to: target, plan: plan)
         #expect(try Data(contentsOf: source) == original)
@@ -27,6 +28,16 @@ struct MacBlessingRepairTests {
             try MacBlessingRepair.saveCopy(of: source, to: target, plan: plan)
         }
         #expect(try Data(contentsOf: target) == expected)
+    }
+
+    @Test func reportsClassicBootBlockSignatureWhenPresent() throws {
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        var bytes = Self.image()
+        DiscFixture.put("LK", in: &bytes, at: Self.base)
+        let source = try fixture.write("boot-blocks.toast", bytes)
+        let plan = try MacBlessingRepair.preview(source, partitionID: 1, folderID: 42)
+        #expect(plan.hasClassicBootBlockSignature)
     }
 
     @Test func rejectsInvalidForksAndDisagreeingHeaders() throws {
