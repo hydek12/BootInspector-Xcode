@@ -4,7 +4,7 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 
 ## Quick start
 
-1. Build and run `BootInspector.xcodeproj` in Xcode using the **BootInspector** scheme.
+1. Install the signed build using the [installation guide](../README.md#install-the-apple-silicon-build), or build and run `BootInspector.xcodeproj` in Xcode using the **BootInspector** scheme.
 2. Drop an image into the window or click **Open Image**. For an ambiguous extension such as ISO, BIN, or IMG, choose **Mac OS**, **PlayStation**, or **Sega Saturn** according to the disc. BootInspector uses signatures and boot metadata to select the inspection mode. Drop files or a folder, or select multiple items in Open Image, to scan the selection and choose a report in the main window.
 3. If companion files are unreadable, use **Grant Track Folder Access** to authorize their folder. For playlists, use **Grant Playlist Folder Access**.
 
@@ -13,6 +13,8 @@ BootInspector is a macOS utility for inspecting disc images before mounting them
 | Area | Features |
 |---|---|
 | Classic Mac OS | Inspect Driver Descriptor Maps, ISO 9660 volume IDs, and Apple Partition Maps with 512- or 2,048-byte entries. Show partition names, types, offsets, and sizes. Read the blessed System Folder ID on HFS, HFS+, and HFSX. Check the classic 68k startup path and the PowerPC startup path. Suggest an OpenBIOS boot command when a blessed partition has verified PowerPC boot catalog entries. |
+| Classic Mac recovery | Repair missing or stale HFS+ blessings on separate images, including HFS-wrapped volumes. Recover an unwrapped HFS+ startup system as an HFS Standard optical image using a compatible donor. Build a hybrid copy of supported ISO 9660/UDF discs. |
+| Mac OS Anthology | Browse 1999, 2000, and 2001 editions by release and language. Prepare installer media or build a bootable optical copy using a donor, with recognized updates available as an option. |
 | PlayStation | Read ISO 9660, SYSTEM.CNF, and the PS-X EXE header. Report the normalized game serial, boot path, executable validation, and region evidence from the boot serial and license area. Flag conflicting region evidence and show SBI or SUB companions where accessible. |
 | Sega Saturn | Identify the Saturn boot header in the first data sector. Show the disc title, product code, version, release date, disc number, and region codes. Flag CUE tracks using MP3 audio for Beetle Saturn or chdman. |
 | Track inspection | Show backing files, track modes, sector sizes, known starts and lengths, and pregaps. Calculate optional SHA-1 hashes for tracks with known stored boundaries. Verify EDC and ECC on supported raw data sectors and report mismatches and unchecked cases. |
@@ -64,6 +66,8 @@ The converter keeps the original input files and preserves CUE track order, inde
 - For a sandboxed build with conversion enabled, run `sh BootInspector/bundle-disc-tools.sh /path/to/BootInspector.app /path/to/ffmpeg /path/to/chdman` from the repository root after building and signing the app. Supply tools for the app architecture with self-contained dependencies or include their matching, signed libraries at the expected loader paths. The script embeds and signs the helpers with sandbox inheritance and re-signs the app. Pass a signing identity as the fourth argument if needed. A sandbox can block executables selected outside the bundle.
 - For native CHD boot reads, build a fresh app and run `sh BootInspector/bundle-libchdr.sh /path/to/BootInspector.app` from the repository root. The script requires CMake and the Xcode command-line tools, builds the pinned libchdr revision for the app architectures, and embeds the dylib and its licenses. It signs ad hoc by default and accepts a signing identity as its second argument.
 
+- For Anthology optical export and HFS Standard optical recovery, bundle the current HFS staging helper with `sh scripts/bundle-classic-hfs-stager.sh /path/to/BootInspector.app /path/to/hfsutils-3.2.6.tar.gz`. Use the checksum-pinned source archive from the release’s corresponding-source package.
+
 Boot metadata, sector integrity, and CHD verification describe image structure. Emulator boot and gameplay tests are separate checks. Use the BIOS required by the selected emulator or recompilation.
 
 ## Bundled helper licensing
@@ -74,7 +78,7 @@ BootInspector uses the MIT license. Bundled disc tools keep their own licenses. 
 
 - **Sega Saturn and Batocera.** BootInspector's audited helpers rebuilt the Japanese Castlevania CUE as a two-track CHD. The original data track matched byte for byte, and chdman verified the CHD. On Batocera 44u2v, RetroArch Kronos 2.7.0 reached the **Press Start** screen. The original CUE, ISO, and MP3 and the previous WAV and CHD kept their pre-test checksums. Test CHD SHA-256 `2a26ab2034db748a21630289e4a764084e8b1afdeaebbc4fc9b4aed7ec247424`.
 - **PlayStation.** The clean Japanese Ultima Underworld Rev 1 CUE retained its verified PS-X EXE boot entry, `SLPS-00742` serial, Japan region, and four-track layout.
-- **Mac OS.** The Xcode regression test checks that a malformed image with a zero-entry Apple Partition Map returns an inspection report without crashing.
+- **Mac OS.** A wrapped HFS+ IDE drive with a repaired blessing cold-booted to Mac OS 9.2.2 Finder in UTM. The packaged v1.4.2 candidate exported an HFS Standard recovery ISO from the unwrapped HFS+ fixture and a Mac OS 9.1 optical donor. The ISO cold-booted to Finder as CD/DVD media in a UTM mac99 VM with a blank hard disk.
 
 ## Project information
 
