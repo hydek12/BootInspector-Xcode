@@ -3,6 +3,29 @@ import Testing
 @testable import BootInspector
 
 struct CHDInteropTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_SATURN_MP3_CUE"] != nil))
+    func convertsRealSaturnMP3CueWithBundledHelpers() throws {
+        let sourcePath = try #require(ProcessInfo.processInfo.environment["BOOTINSPECTOR_SATURN_MP3_CUE"])
+        let source = URL(fileURLWithPath: sourcePath)
+        let binaries = try #require(Bundle.main.executableURL?.deletingLastPathComponent())
+        let library = try #require(Bundle.main.privateFrameworksURL?.appendingPathComponent("libchdr.dylib"))
+        let fixture = try DiscFixture()
+        defer { fixture.remove() }
+        let output = try CueConversion.export(cue: source, to: fixture.folder,
+                                              ffmpeg: binaries.appendingPathComponent("ffmpeg"),
+                                              chdman: binaries.appendingPathComponent("chdman"))
+        let stem = source.deletingPathExtension().lastPathComponent
+        let cue = try PlayStationInspector.inspect(output.appendingPathComponent(source.lastPathComponent))
+        let chd = try PlayStationInspector.inspect(output.appendingPathComponent(stem + ".chd"), chdLibrary: library)
+        let before = try PlayStationInspector.inspect(source)
+        let boot = try #require(before.saturn)
+        #expect(cue.saturn?.productCode == boot.productCode)
+        #expect(chd.saturn?.productCode == boot.productCode)
+        #expect(cue.tracks.count == 2 && chd.tracks.count == 2)
+        let originalDataHash = try #require(PlayStationInspector.trackHashes(before)[1])
+        #expect(try PlayStationInspector.trackHashes(cue)[1] == originalDataHash)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["BOOTINSPECTOR_VERIFY_CHDMAN"] == "1"))
     func comparesMixedModeCHDAgainstChdman() throws {
         let fixture = try DiscFixture()
