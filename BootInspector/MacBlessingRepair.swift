@@ -8,6 +8,7 @@ nonisolated enum MacBlessingRepair {
         let classicID: UInt32
         let headerOffsets: [UInt64]
         let writeCount: UInt32
+        let hasClassicBootBlockSignature: Bool
     }
 
     struct RepairError: LocalizedError {
@@ -28,6 +29,7 @@ nonisolated enum MacBlessingRepair {
         }
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
+        let bootBlock = try volumeHeader(handle, at: partition.byteOffset)
         let primaryOffset = partition.byteOffset + 1024
         let header = try volumeHeader(handle, at: primaryOffset)
         guard header.readUInt16BE(at: 0) == 0x482B, header.readUInt16BE(at: 2) == 4 else {
@@ -56,7 +58,8 @@ nonisolated enum MacBlessingRepair {
             throw RepairError("The selected folder’s startup file forks could not be validated.")
         }
         return Plan(partitionID: partitionID, folder: folder, currentID: current, classicID: classic,
-                    headerOffsets: [primaryOffset, alternateOffset], writeCount: count)
+                    headerOffsets: [primaryOffset, alternateOffset], writeCount: count,
+                    hasClassicBootBlockSignature: bootBlock.readUInt16BE(at: 0) == 0x4C4B)
     }
 
     static func saveCopy(of source: URL, to destination: URL, plan: Plan) throws {

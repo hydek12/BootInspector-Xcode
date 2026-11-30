@@ -179,7 +179,8 @@ nonisolated struct DiskImageInspector {
         if let partition = verifiedPartition {
             isBootablePPC = true
             verdictTitle = "CLASSIC MAC PPC BOOT FILES VERIFIED"
-            verdictDetail = partition.bootFinding?.detail ?? ""
+            verdictDetail = [partition.bootFinding?.detail, "Cold-boot the image in a compatible Mac or UTM profile to verify startup."]
+                .compactMap { $0 }.joined(separator: " ")
             if !standaloneHFS { suggestedCmd = "boot cd:\(partition.id),\\:tbxi" }
         } else if let startup68K {
             isBootablePPC = false
@@ -569,7 +570,11 @@ struct ContentView: View {
                 Text("Repair preview").font(.subheadline.bold())
                 Text("Set the startup folder to \(plan.folder.name) (CNID \(plan.folder.id)).")
                 Text("Current startup ID \(plan.currentID) · Classic Mac OS ID \(plan.classicID)")
-                Text("Both HFS+ volume headers will be updated in the new image.")
+                Text("Both HFS+ volume headers will be updated in the new image. Verify startup by cold-booting the copy.")
+                if !plan.hasClassicBootBlockSignature {
+                    Text("The volume lacks the classic boot block signature. This repair only restores the startup folder IDs.")
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Button("Cancel") { macRepair = nil }.disabled(toolBusy)
                     Button("Save Repaired Image…") { saveMacRepair(plan) }.disabled(toolBusy)
