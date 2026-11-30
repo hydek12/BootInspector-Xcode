@@ -30,10 +30,21 @@ nonisolated enum MacBlessingRepair {
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
         let bootBlock = try volumeHeader(handle, at: partition.byteOffset)
-        let primaryOffset = partition.byteOffset + 1024
-        let header = try volumeHeader(handle, at: primaryOffset)
+        var volumeOffset = partition.byteOffset
+        var extentLength = partition.byteSize
+        var header = try volumeHeader(handle, at: volumeOffset + 1024)
+        if header.readUInt16BE(at: 0) == 0x4244, header.readUInt16BE(at: 124) == 0x482B {
+            guard let extent = DiskImageInspector.hfsWrapperExtent(header, partitionSize: extentLength),
+                  extent.start >= 1536 else {
+                throw RepairError("The embedded HFS+ volume does not fit inside its HFS wrapper.")
+            }
+            volumeOffset += extent.start
+            extentLength = extent.length
+            header = try volumeHeader(handle, at: volumeOffset + 1024)
+        }
+        let primaryOffset = volumeOffset + 1024
         guard header.readUInt16BE(at: 0) == 0x482B, header.readUInt16BE(at: 2) == 4 else {
-            throw RepairError("This repair supports unwrapped HFS+ volumes.")
+            throw RepairError("This repair supports HFS+ volumes.")
         }
         let attrs = header.readUInt32BE(at: 4) ?? 0
         guard attrs & 0x100 != 0, attrs & 0x2800 == 0 else {
@@ -42,10 +53,10 @@ nonisolated enum MacBlessingRepair {
         let blockSize = UInt64(header.readUInt32BE(at: 40) ?? 0)
         let blocks = UInt64(header.readUInt32BE(at: 44) ?? 0)
         let length = blockSize * blocks
-        guard length >= 4096, length <= partition.byteSize else {
+        guard length >= 4096, length <= extentLength else {
             throw RepairError("The HFS+ volume geometry does not fit the partition.")
         }
-        let alternateOffset = partition.byteOffset + length - 1024
+        let alternateOffset = volumeOffset + length - 1024
         let alternate = try volumeHeader(handle, at: alternateOffset)
         guard header[0..<112] == alternate[0..<112], header[272..<352] == alternate[272..<352],
               let current = header.readUInt32BE(at: 80), let classic = header.readUInt32BE(at: 92),
@@ -53,7 +64,7 @@ nonisolated enum MacBlessingRepair {
             throw RepairError("Volume headers disagree or contain a separate Mac OS X blessing.")
         }
         let candidates = try MacBootCatalog.validatedStartupFolders(handle: handle, header: header,
-                                                                    offset: partition.byteOffset, length: length)
+                                                                    offset: volumeOffset, length: length)
         guard let folder = candidates.first(where: { $0.id == folderID }) else {
             throw RepairError("The selected folder’s startup file forks could not be validated.")
         }
