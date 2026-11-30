@@ -22,24 +22,16 @@ nonisolated enum MacInstallerOpticalImage {
         }
     }
 
-    static func build(donor: URL, installer: URL, release: String, language: String, destination: URL,
-                      mountedInstaller: URL? = nil, includeUpdates: Bool = false) throws {
-        guard let tool = stagingTool else {
-            throw MacHybridImage.Failure("This build is missing the classic HFS staging helper.")
-        }
-        let scoped = donor.startAccessingSecurityScopedResource()
-        let mountedScope = mountedInstaller?.startAccessingSecurityScopedResource() ?? false
-        defer {
-            if scoped { donor.stopAccessingSecurityScopedResource() }
-            if mountedScope { mountedInstaller?.stopAccessingSecurityScopedResource() }
-        }
+    // The partition map is in 512-byte blocks even when the optical
+    // image ends between two 2,048-byte sectors.
+    static func donorLayout(_ donor: URL) throws -> (start: UInt64, length: UInt64, outputSize: UInt64) {
         let source = try FileHandle(forReadingFrom: donor)
         defer { try? source.close() }
         let bytes = try source.seekToEnd()
         let mapBlock = 512
         let report = try DiskImageInspector.inspect(url: donor)
         let partitions = report.partitions.filter { $0.type == "Apple_HFS" || $0.type == "Apple_HFSX" }
-        guard bytes.isMultiple(of: 2048), report.hasDriverDescriptorMap, report.apmBlockStride == mapBlock,
+        guard bytes.isMultiple(of: UInt64(mapBlock)), report.hasDriverDescriptorMap, report.apmBlockStride == mapBlock,
               partitions.count == 1, let partition = partitions.first, partition.type == "Apple_HFS",
               partition.hasVerifiedBootFiles || partition.startup68K != nil,
               partition.blockCount >= 5, partition.byteOffset + partition.byteSize <= bytes else {
@@ -62,6 +54,23 @@ nonisolated enum MacInstallerOpticalImage {
               header.prefix(2).elementsEqual("BD".utf8), !ClassicInstallerMedia.isHFSPlusHeader(header) else {
             throw MacHybridImage.Failure("Choose an optical donor with an HFS Standard startup volume.")
         }
+        let opticalSector: UInt64 = 2048
+        let outputSize = ((bytes + opticalSector - 1) / opticalSector) * opticalSector
+        return (start, length, outputSize)
+    }
+
+    static func build(donor: URL, installer: URL, release: String, language: String, destination: URL,
+                      mountedInstaller: URL? = nil, includeUpdates: Bool = false) throws {
+        guard let tool = stagingTool else {
+            throw MacHybridImage.Failure("This build is missing the classic HFS staging helper.")
+        }
+        let scoped = donor.startAccessingSecurityScopedResource()
+        let mountedScope = mountedInstaller?.startAccessingSecurityScopedResource() ?? false
+        defer {
+            if scoped { donor.stopAccessingSecurityScopedResource() }
+            if mountedScope { mountedInstaller?.stopAccessingSecurityScopedResource() }
+        }
+        let layout = try donorLayout(donor)
         for label in [release, language] {
             guard !label.isEmpty, label.utf8.count <= 31, label.utf8.allSatisfy({ (32..<127).contains($0) }),
                   !label.contains(":") else {
@@ -103,6 +112,12 @@ nonisolated enum MacInstallerOpticalImage {
         try fm.copyItem(at: input, to: stagedInstaller)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stagedDonor.path)
         do {
+            let output = try FileHandle(forUpdating: stagedDonor)
+            defer { try? output.close() }
+            if try output.seekToEnd() != layout.outputSize {
+                try output.truncate(atOffset: layout.outputSize)
+            }
+
             let process = Process()
             let messages = Pipe()
             process.executableURL = tool
@@ -124,9 +139,7 @@ nonisolated enum MacInstallerOpticalImage {
                 }
                 throw MacHybridImage.Failure(result.isEmpty ? "The HFS staging helper exited before it could copy the installer." : result)
             }
-            let output = try FileHandle(forUpdating: stagedDonor)
-            defer { try? output.close() }
-            let headers = [start + 1024, start + length - 1024]
+            let headers = [layout.start + 1024, layout.start + layout.length - 1024]
             for offset in headers {
                 try output.seek(toOffset: UInt64(offset))
                 guard let magic = try output.read(upToCount: 2), magic.elementsEqual("BD".utf8) else {

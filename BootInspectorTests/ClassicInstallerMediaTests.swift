@@ -155,10 +155,12 @@ struct ClassicInstallerMediaTests {
             .split(separator: "|")
         #expect(paths.count == 2)
         for path in paths {
-            let report = try DiskImageInspector.inspect(url: URL(fileURLWithPath: String(path)))
-            #expect(report.hasDriverDescriptorMap && report.apmBlockStride == 512)
-            let startup = try #require(report.partitions.first { $0.type == "Apple_HFS" })
-            #expect(startup.hasVerifiedBootFiles || startup.startup68K != nil)
+            let donor = URL(fileURLWithPath: String(path))
+            let fileSize = try #require(donor.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            let layout = try MacInstallerOpticalImage.donorLayout(donor)
+            #expect(layout.start + layout.length <= UInt64(fileSize))
+            #expect(layout.outputSize.isMultiple(of: 2048))
+            #expect(layout.outputSize >= UInt64(fileSize) && layout.outputSize - UInt64(fileSize) < 2048)
         }
     }
 
